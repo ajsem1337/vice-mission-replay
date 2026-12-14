@@ -173,12 +173,13 @@ During a replay, you see REPLAY MODE on the screen. Press F5 in the mission to g
 | You are at the mission start, not at the part | This is normal. Start the mission, then it jumps. |
 | Your partner does not come | Choose "Meet Up" yourself. |
 | The mission shows a lock | Walk about 50 m away and come back. If the lock stays, load your save and change the method on the start page. |
+| A part goes back to the one before it | Choose one part earlier. |
 | Wrong clothes, or another car than you remember | Start one part earlier. |
 | A mission does not start | Load your manual save. Then open an [issue](https://github.com/bwcon/vice-mission-replay/issues) with the mission name and the file `mods\MissionReplay\replay.log`. |
 
-**What is tested:** Safe Word, Day Release, Credit Check and Lab Fees from start to end, and Breakfast Run part by part. Crosstown Traffic starts. Other missions can fail to start. Please tell us in the [issues](https://github.com/bwcon/vice-mission-replay/issues).
+**Not every mission is tested yet**, and some can have problems. If you find one, please tell me in the [issues](https://github.com/bwcon/vice-mission-replay/issues).
 
-**What is missing:** some missions have no list of parts, so they start at the beginning. The menu does not show 46 entries, because their titles are not known. Side missions and strangers are not tested yet. One of them can be in the Missed tab, also if you played it.
+**What is missing:** some missions have no list of parts, so they start at the beginning. The menu does not show 46 entries, because their titles are not known. A side mission or a stranger can be in the Missed tab, also if you played it.
 
 ## More
 
