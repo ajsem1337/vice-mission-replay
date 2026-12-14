@@ -3,11 +3,11 @@
 // The script gamemodes.story000 has one object for this (BE6EE06504990B08). Other scripts can ask it for the partner when it is
 // not ready yet. Then it keeps the question in a flag at +0x60, with the details at +0x68 (41 A62B). Without details it does
 // what the menu does. It looks at the flag (41 B1A2) when it gets ready, and then every 0.8 seconds, but only with a place to
-// meet nearby. Elsewhere it sleeps: in Credit Check it did not see the flag in 70 seconds (2026-12-14). So the plugin makes it
+// meet nearby. Elsewhere it sleeps: in Credit Check it did not see the flag in 70 seconds. So the plugin makes it
 // get ready again. It is not ready while another script owns the partner (16 72AF), so the plugin claims the partner, sets
 // the flag, and releases the partner, all with the game's own calls. hangoutpartnerfreeroamintro claims the same way.
-// Until 0.13.6 the plugin did the group and a teleport itself, but the partner waits at 4000 4000 2500, outside the map and
-// without collision, and then stood in the ground or in a wall (Credit Check, 2026-12-13).
+// The group and a teleport alone are not enough: the partner waits at 4000 4000 2500, outside the map and
+// without collision, and then stands in the ground or in a wall (Credit Check).
 constexpr uint64_t kMeetUp = 0xBE6EE06504990B08ull;
 enum MeetField { M_STATE = 0x28, M_READY = 0x38, M_ASKED = 0x60, M_DETAILS = 0x68 };  // the state object has its state at +0x28 too
 

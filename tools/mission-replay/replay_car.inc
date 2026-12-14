@@ -2,10 +2,10 @@
 // knows which one Jason and Lucia use now. A car that is far away is not in the world. Then its record has the place, and
 // an area of 400 m around that place. When the player comes into the area, the game makes the car there again.
 // (gamemodes.story000: the manager 1393 60, the car's functions 40 CA8D and 14 E0EB.) After a story jump the cars are not
-// at the mission, and the recovery service can be off (Breakfast Run, 2026-12-13). So the plugin moves the place and the
+// at the mission, and the recovery service can be off (Breakfast Run). So the plugin moves the place and the
 // area to a free parking spot of the home next to the mission start, or to the side of the road. Only this session
 // changes: no car is made or lost, and a load of the real save has the old place.
-// The first version put the car in the queue of cars to make. It stayed there: the game sleeps until something wakes it.
+// The queue of cars to make does not help. The car stays there: the game sleeps until something wakes it.
 // Each record also has the parking spot at home. The first scene of a mission can park the car there (motelmontage 00 3219,
 // Breakfast Run). The game takes the spot from the home that is active now (23 55EB). After a story jump that is a home of
 // the later story, so the mission sent the car miles away. The plugin writes the spot near the mission start there too.

@@ -88,7 +88,7 @@ static void vmSay(const std::string& text) {
     if (g_vm && g_vm->setInfo(g_vmInfoRow, g_vmInfo.c_str())) vmRemove();
 }
 // VISE Menu hides the controller from everybody while it is open. The B that closes it is still down after that, looks like
-// a new press, and closed our menu at once (2026-12-13). So wait until all buttons are up.
+// a new press, and closed our menu at once. So wait until all buttons are up.
 static bool padFree() {
     static ULONGLONG since = 0;
     VhPad p{};

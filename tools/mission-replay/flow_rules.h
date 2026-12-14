@@ -5,7 +5,7 @@
 //   offer NODE CONTENT        the content (16 bytes as hex) is on while this step is active: a mission, or a trigger for one
 //   map NODE PLACE STATE F    the place has this state while this step is active (F: 1 for a change at once)
 // A story jump goes back in the story, but leaves flags and places as they were later. The motel of Breakfast Run stayed
-// closed that way (2026-12-13). So after a jump, the plugin looks for flags and places that no step explains any more.
+// closed that way. So after a jump, the plugin looks for flags and places that no step explains any more.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

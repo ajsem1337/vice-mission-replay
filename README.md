@@ -57,20 +57,21 @@ The mod also knows the folders of [LarpCity](https://github.com/larpcity/larp), 
 ## Install
 
 1. **Close the game.**
-2. **Download** the zip from [Releases](https://github.com/bwcon/vice-mission-replay/releases) and open it.
-3. **Copy** `MissionReplay.asi` and the folder `MissionReplay` into your `mods` folder. For Vodka, paste `%LOCALAPPDATA%\Vodka\mods` in the address bar of File Explorer.
+2. **Install [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest)** 0.9.0 or later: open its zip and double-click `install.bat`. It finds your `mods` folder.
+3. **Download** the zip from [Releases](https://github.com/bwcon/vice-mission-replay/releases) and open it.
+4. **Copy** `MissionReplay.asi` and the folder `MissionReplay` into your `mods` folder. For Vodka, paste `%LOCALAPPDATA%\Vodka\mods` in the address bar of File Explorer.
 
    ```
    mods
-   ├── ViceHook.dll        (you have this already)
+   ├── ViceHook.dll        <- from step 2
    ├── MissionReplay.asi   <- copy this
    └── MissionReplay       <- and this folder
    ```
-4. **Open** the folder `mods\MissionReplay` and double-click **Get lists.cmd**. This step is necessary: without it, the menu has no mission data.
-5. **Type Y** when it asks for a download. It gets [vicerpf](https://github.com/0x000NULL/vicerpf) (5 MB), the free tool that reads your game files. Wait until it says "Done". The story pictures and recaps take one or two minutes more.
-6. **Start the game.** The message "Mission & Moments Replay on" tells you that it works.
+5. **Open** the folder `mods\MissionReplay` and double-click **Get lists.cmd**. This step is necessary: without it, the menu has no mission data.
+6. **Type Y** when it asks for a download. It gets [vicerpf](https://github.com/0x000NULL/vicerpf) (5 MB), the free tool that reads your game files. Wait until it says "Done". The story pictures and recaps take one or two minutes more.
+7. **Start the game.** The message "Mission & Moments Replay on" tells you that it works.
 
-**You have an older version?** Close the game, copy the new files over the old ones, and run **Get lists.cmd** again. Your favorites, names, settings and save backups stay.
+**To update the mod later:** close the game, copy the new files over the old ones, and run **Get lists.cmd** again. Your favorites, names, settings and save backups stay.
 
 <details>
 <summary>What does Get lists.cmd do?</summary>
@@ -167,7 +168,7 @@ During a replay, you see REPLAY MODE on the screen. Press F5 in the mission to g
 
 | Problem | What to do |
 |---|---|
-| "The mission data is missing" | Close the game and run `Get lists.cmd`, steps 4 and 5 of the installation. |
+| "The mission data is missing" | Close the game and run `Get lists.cmd`, steps 5 and 6 of the installation. |
 | "The jump got stuck" | Load your manual save and start the replay again. |
 | You are at the mission start, not at the part | This is normal. Start the mission, then it jumps. |
 | Your partner does not come | Choose "Meet Up" yourself. |

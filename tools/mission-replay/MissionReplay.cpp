@@ -138,9 +138,9 @@ static bool jumpOver(const std::string& ctl) {
 }
 
 // Landing places to try, all from the game's own road data: the side of the nearest road, a safe place for a person near
-// it, the road itself, and last the mission start. Until 0.9.0 the plugin tried points around the start, and the player got
-// stuck in walls and behind Raul's gate (Credit Check and Lab Fees, 2026-12-13). Until 0.10.0 the safe place came first.
-// It is on the pavement, right at a wall in Credit Check, and the partner came out inside that wall (2026-12-13).
+// it, the road itself, and last the mission start. Points around the start are not safe: the player
+// gets stuck in walls and behind Raul's gate (Credit Check and Lab Fees). The safe place does not come first:
+// it is on the pavement, right at a wall in Credit Check, and the partner comes out inside that wall.
 enum LandingTry { LAND_ROADSIDE, LAND_SAFE, LAND_ROAD, LAND_START, kTries };
 // The character that a mission wants, from the text of its rule: "play as Lucia, not grouped". Empty: no matter.
 static std::string wantedCharacter(const std::string& needs) {
@@ -163,7 +163,7 @@ static bool nearStart(Vec start, Vec p) {
     return std::hypot(p.x - start.x, p.y - start.y) < 250 && std::fabs(p.z - start.z) < 15 && (p.x != 0 || p.y != 0);
 }
 // The game locks a mission ("leave the area", flag 12) when it comes on offer with the player already in its area. 16 m
-// was too close (Day Release, 2026-12-14). All landings from 43 m to 75 m worked.
+// was too close (Day Release). All landings from 43 m to 75 m worked.
 static constexpr float kMinLanding = 40;
 static bool farEnough(Vec start, Vec p) { return std::hypot(p.x - start.x, p.y - start.y) >= kMinLanding; }
 // The heading of the game from A to B, in radians: 0 is north, and it grows to the left.
@@ -202,7 +202,7 @@ static bool needsRepair(bool done, size_t finished, size_t before) { return !don
 // A story jump was not ended by a load of the real save, and the game was closed. The game can open the autosave of that
 // replay at its next start. FIRST: the story that the game opened by itself. A save that the player loaded by hand can be
 // an early one, so there the mission of the replay (OFFERED) must tell. The real save has 2 to 4 finished nodes less after a
-// load than before it (1602 and 1604 on 2026-12-13), a replay has hundreds less.
+// load than before it, a replay has hundreds less.
 static bool replayStory(bool first, bool offered, size_t finished, size_t before) { return finished < before && (offered || (first && finished + 20 < before)); }
 
 // "LB+LS": the buttons of the controller to press together. 0: none, or a name that is not known.
@@ -680,7 +680,7 @@ struct Args {
     Args& cell(uint64_t v) { c[n++] = v; return *this; }
     Args& num(float f) { uint64_t v = 0; memcpy(&v, &f, 4); return cell(v); }
     // A vector that the native writes. Natives write it with an aligned instruction, so a Vec that is not at a multiple of
-    // 16 is a fault inside the game. The game then keeps a lock for good and crashes (Credit Check, 2026-12-13 04:42).
+    // 16 is a fault inside the game. The game then keeps a lock for good and crashes (Credit Check).
     // Declare it as "alignas(16) Vec". A wrong one is refused in callNative.
     bool aligned = true;
     Args& out(Vec& p) { aligned = aligned && reinterpret_cast<uint64_t>(&p) % 16 == 0; return cell(reinterpret_cast<uint64_t>(&p)); }
@@ -763,7 +763,7 @@ static std::string playedCharacter() {
 
 // For tests: writes to content.log which parts of the game world and which story conditions are on, as changes since the
 // last look. Only when the file content.txt is there, with lines of "PACK ITEM" and "condition NAME". The question is what
-// a story jump leaves behind: the motel of Breakfast Run stayed closed (2026-12-13).
+// a story jump leaves behind: the motel of Breakfast Run stayed closed.
 static void logContent(const char* when) {
     static std::set<std::string> last;
     std::ifstream in(g_dir / L"content.txt");
@@ -926,7 +926,7 @@ static std::set<uint32_t> g_activeBefore;  // the active list at the last poll
 static bool g_ready, g_playing;            // the player can go to the start; the game runs a mission
 static bool g_iconRoute;                   // the GPS follows the icon of the mission
 static bool g_marker;                      // the start is the place of the game's own marker
-constexpr ULONGLONG kWorldReady = 12000;   // after the landing: in the replays of 2026-12-13 the world was there by then
+constexpr ULONGLONG kWorldReady = 12000;   // after the landing: the world is there by then
 static const char* const kWait = ". Wait until this message is gone, then go to the start";
 static bool g_calm;                        // the story does not change any more
 static uint64_t g_oldState;                // the story state before the jump; a jump makes a new one
@@ -965,7 +965,7 @@ static void clearDone(const std::set<uint32_t>& active) {
 }
 
 // The game image, from ViceHook. The addresses in this file are of build 1.0.2.1, so check its size. 0: another build.
-// The first version looked for a module of that size, and did not find the loaded scripts (2026-12-13).
+// A search for a module of that size does not find the loaded scripts.
 static uint64_t gameImage() {
     static uint64_t base = 0;
     MODULEINFO m{};
@@ -1014,7 +1014,7 @@ static const Rule& ruleOf(const std::string& id) {
     return r == g_rules.end() ? none : r->second;
 }
 // Moves the clock into the hours of the mission, only if it is outside. A move of 8 hours cost 5 relationship points two
-// times (2026-12-12), so no move without need. The load of the real save brings the old time back.
+// times, so no move without need. The load of the real save brings the old time back.
 static void fixClock() {
     uint64_t hour[2] = {}, r[2];
     const Rule& rule = ruleOf(g_now.id);
@@ -1049,7 +1049,7 @@ static void logStates(const std::set<uint32_t>& active) {
 }
 
 // After a story jump, the missions that the real save offered are still switched on: the intercom at Raul's door started
-// Hidden Charges (2026-12-12). Switches off those that the new story does not offer. A save load brings them back.
+// Hidden Charges. Switches off those that the new story does not offer. A save load brings them back.
 static std::set<uint32_t> g_offered;  // the active nodes of the real save
 static void switchOffLeftovers(const std::set<uint32_t>& active) {
     for (const auto& m : kStory) {
@@ -1095,7 +1095,7 @@ static void loadPending() {
 }
 
 // A story jump that did not end with an autosave of the real story, kept in MissionReplay.ini over a restart of the game.
-// Without it, the game opened a replay at its next start, nothing told so, and two manual saves got that story (2026-12-13).
+// Without it, the game can open a replay at its next start, and nothing tells the player.
 static uint32_t g_openNode;
 static size_t g_openBefore;  // finished nodes of the real save, 0: no open replay
 static bool g_leaked;        // the story in the game now is from that replay
@@ -1283,11 +1283,10 @@ static void startReplay(const Row& row, bool quick) {
     }
     if (row.hasStart && inVehicle()) return say("get out of the car first, then start the replay");  // the game put the player back on exit
     // Only for a missed mission. The node of a finished one can stay active in a real save: Credit Check, with its "complete"
-    // flag on and no marker on the map (2026-12-13 16:23).
+    // flag on and no marker on the map.
     if (!(row.id.size() && missionDone(row.id)) && active.count(row.node)) return say(row.title + " is still on offer in your story. You can play it there");
-    // A story jump from the save that the game opens at its start got stuck 2 of 8 times, and after a save loaded by hand
-    // 0 of 9 times (log of 2026-12-12 and 13). A load of the manual save helped both times, and the message for a stuck jump
-    // asks for it. Until 0.13.7 the first try was refused, which cost that load each time.
+    // A story jump from the save that the game opens at its start can get stuck. After a save loaded by hand,
+    // it did not. So the message for a stuck jump asks for a load of the manual save.
     if (!quick) logf("the story in the game: %s", scriptThread() == g_firstThread ? "opened by the game" : "loaded by hand");
     std::string backup;
     if (!backupSaves(backup)) return say("the save backup failed, so nothing was started");
@@ -1375,7 +1374,7 @@ static void tickSaving() {
         g_phase = IDLE;
         setOpen(0, 0);
         say("the autosave is your real story again");
-    } else if (waited > 180000) {  // on 2026-12-12 the game wrote none in the first 30 s
+    } else if (waited > 180000) {  // the game can need more than 30 s
         g_phase = IDLE;
         say("the game wrote no autosave. Your autosave slot can still hold the replay");
     }
@@ -1477,8 +1476,8 @@ static void tickJump() {
 // on a slope or in water is skipped. As ViceMenu's waypoint teleport: the ground is only asked once it is loaded.
 static ULONGLONG g_landedAt;  // when the player was put down
 static ULONGLONG g_chosenAt;  // when the landing place was chosen
-// The closest road to START. One question at the start itself can give nothing (Credit Check, behind Raul's gate,
-// 2026-12-13), so this also asks from points 60 m and 120 m around it, and takes the road that is closest to the start.
+// The closest road to START. One question at the start itself can give nothing (Credit Check, behind
+// Raul's gate), so this also asks from points 60 m and 120 m around it, and takes the road that is closest to the start.
 static bool closestRoad(Vec start, Vec& out, float& heading) {
     float best = 1e9f, nearBest = 1e9f, nearHeading = 0;
     int answers = 0;
@@ -1580,7 +1579,7 @@ static void tickLanding() {
     Args e;
     if (tickLoad() || !mover(e)) return;
     // The game must see the mission while the player is outside its area. If not, it can keep the mission locked with
-    // "leave the area" (flag 12; Day Release and Safe Word, 2026-12-12).
+    // "leave the area" (flag 12; Day Release and Safe Word).
     if (g_quick && GetTickCount64() - g_jumped < 5000) return void(g_since = GetTickCount64());
     if (g_awayUntil) {
         Vec away = g_now.start;
@@ -1790,7 +1789,7 @@ struct Heaps {
             MEMORY_BASIC_INFORMATION mi{};
             if (!space || !VirtualQuery(reinterpret_cast<void*>(space), &mi, sizeof(mi))) continue;
             void* const all = mi.AllocationBase;
-            if (k && lo[0] == reinterpret_cast<uint64_t>(all)) continue;  // both heaps are in one block (2026-12-13)
+            if (k && lo[0] == reinterpret_cast<uint64_t>(all)) continue;  // both heaps are in one block
             lo[k] = hi[k] = reinterpret_cast<uint64_t>(all);
             for (; VirtualQuery(reinterpret_cast<void*>(hi[k]), &mi, sizeof(mi)) && mi.AllocationBase == all; hi[k] += mi.RegionSize)
                 if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && mi.RegionSize <= (1ull << 30)) regions.push_back({hi[k], mi.RegionSize});
@@ -1877,8 +1876,8 @@ static bool submitOption(int number) {
     return callNative(0xE220C2324E227F3Cull, Args{}.cell(reinterpret_cast<uint64_t>(option)).cell(reinterpret_cast<uint64_t>(type)).cell(reinterpret_cast<uint64_t>(players)), out);
 }
 
-// Every frame: keeps the wanted stage in the mission object until the mission reports that stage. In the first test, the
-// mission wrote its own stage back (2026-12-13 02:09).
+// Every frame: keeps the wanted stage in the mission object until the mission reports that stage. Without
+// this, the mission writes its own stage back.
 static void tickMoment() {
     if (!g_want) return;
     const ULONGLONG now = GetTickCount64();
@@ -2089,7 +2088,7 @@ static void tickReplay() {
     if (playing) return playedAt = now, tickStage(), logClock(), tickCar();
     useMarker();
     if (playedAt && now - playedAt < 30000) return;  // Retry Checkpoint stops and starts the mission: no teleport, no clock
-    g_needPartner = missionFlag(g_now.id, 14);  // went off when Lucia joined in Credit Check (2026-12-12)
+    g_needPartner = missionFlag(g_now.id, 14);  // went off when Lucia joined in Credit Check
     endGroup();
     callPartner();
     // Locked: take the player out of the area and back, as if the player left and came again.
@@ -2117,7 +2116,7 @@ static void tickReplay() {
         repairWorld("ready", active, finished);
         if (g_quick) g_calm = true, logMission("quick replay ready");
     }
-    // The rest of the story can change for minutes more (Meet the Heders, 2 minutes 20, 2026-12-13). The mission itself is
+    // The rest of the story can change for minutes more (Meet the Heders, 2 minutes 20). The mission itself is
     // on offer long before, so the player does not wait for this.
     if (!g_calm && settled(now - g_jumped, now - g_changed)) {
         g_calm = true;
@@ -2370,7 +2369,7 @@ static void openMenu() {
     if (std::error_code none; g_starts.empty() || g_rules.empty() || !fs::exists(gameDir() / L"flow.txt", none))
         say("The mission data is missing. Close the game and run \"Get lists.cmd\" in the folder mods\\MissionReplay");
     loadDetails();
-    showChapters(T_STORY);  // not the last tab: that looked as if missions were gone (2026-12-14)
+    showChapters(T_STORY);  // not the last tab: that looked as if missions were gone
     g_open = true;
 }
 
@@ -2604,7 +2603,7 @@ static void drawStatus() {
     const std::string stage = g_want ? "going to " + (stageIndex(g_moments, g_want) >= 0 ? stageLabel(g_moments, stageIndex(g_moments, g_want)) : std::string("the part")) : stageText();
     std::vector<Line> lines{{"REPLAY MODE", 0.016f, 0.020f, 0xFFFFFFB0},
                             {g_now.title + (stage.empty() ? "" : ": " + stage), 0.014f, 0.019f, 0xFFFFFFB0}};
-    // In the first test the save was loaded again, because nothing told that the mission must start first (2026-12-13).
+    // Without this line, it is not clear that the mission must start first.
     if (g_startStage && !g_played && !g_playing) lines.push_back({"start it, then it jumps to " + g_startName, 0.014f, 0.019f, 0xFF3C96FF});
     lines.push_back({g_finished ? "finished: load manual save" : "do not save, load manual save after", 0.013f, 0.018f, 0xFFFFFF70});
     if (const std::string start = startText(); !start.empty()) lines.push_back({start, 0.013f, 0.018f, 0xFFFFFFB0});
@@ -2754,7 +2753,7 @@ static void scriptMain() {
         for (const Press& k : keys) menuKey(k);
         if (g_open) {
             vhBlock(3);  // keyboard, and the pad's d-pad, A and B
-            // And what LB and RB do in the game. DISABLE_CONTROL_ACTION for group 0 alone did not stop the cover (2026-12-14).
+            // And what LB and RB do in the game. DISABLE_CONTROL_ACTION for group 0 alone did not stop the cover.
             uint64_t r[2];
             for (const char* c : {"INPUT_FRONTEND_LB", "INPUT_FRONTEND_RB"}) callNative(0x11D6124E121B891Aull, Args{}.cell(0).cell(joaat(c)), r);  // SET_INPUT_EXCLUSIVE
             for (const char* c : {"INPUT_OPEN_WHEEL_MENU", "INPUT_COVER", "INPUT_COVER_TRANSITION", "INPUT_VEH_HANDBRAKE", "INPUT_VEH_HANDBRAKE_ALT"})
