@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/github/downloads/bwcon/vice-mission-replay/total?color=aa5dd4)](https://github.com/bwcon/vice-mission-replay/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-30363d)](LICENSE)
 
-**Play your finished story missions again in Vice City on PC, from the beginning or from your favorite part.** The story mode has no replay menu. This mod adds one.
+**Play your finished story missions again in LarpCity or Vodka, from the beginning or from your favorite part.** The story mode has no replay menu. This mod adds one.
 
 **[⬇ Download](https://github.com/bwcon/vice-mission-replay/releases)** · press **F5** (or **LB + left stick click**) in the game
 
