@@ -48,18 +48,19 @@ The recap picture and text are blurred here. In the game you see them. They come
 
 ## What you need
 
-- Game build **1.0.2.1** in [Vodka](https://github.com/skuza-oss/vodka). Vodka must be in a folder with the name `Vodka`, as its installer makes it. With another name, the mod cannot find your saves.
+- Game build **1.0.2.1** in [LarpCity](https://github.com/larpcity/larp) or [Vodka](https://github.com/skuza-oss/vodka). The mod works in both. Keep the folder names that the installers make (`CNF-Larp-Community` and `Vodka`). With other names, the mod cannot find your saves.
 - [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.9.0 or later.
 - The story mode, and a manual save.
-
-The mod also knows the folders of [LarpCity](https://github.com/larpcity/larp), but it is not tested there yet.
 
 ## Install
 
 1. **Close the game.**
 2. **Install [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest)** 0.9.0 or later: open its zip and double-click `install.bat`. It finds your `mods` folder.
 3. **Download** the zip from [Releases](https://github.com/bwcon/vice-mission-replay/releases) and open it.
-4. **Copy** `MissionReplay.asi` and the folder `MissionReplay` into your `mods` folder. For Vodka, paste `%LOCALAPPDATA%\Vodka\mods` in the address bar of File Explorer.
+4. **Copy** `MissionReplay.asi` and the folder `MissionReplay` into your `mods` folder. To find it, paste one of these in the address bar of File Explorer:
+
+   - LarpCity: `%LOCALAPPDATA%\CNF-Larp-Community\mods`
+   - Vodka: `%LOCALAPPDATA%\Vodka\mods`
 
    ```
    mods
