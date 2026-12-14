@@ -1,0 +1,32 @@
+name: Scene names
+description: Send names for the parts of missions. The mod fills in this form for you.
+title: "[Scene names] "
+labels: ["scene names"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the names! In the game, press **F5** and choose **Send scene names**. The mod fills in everything below.
+        Read it, and press **Create** (or **Submit new issue**). A person reads each name before it goes into the mod.
+  - type: textarea
+    id: names
+    attributes:
+      label: Scene names
+      description: "One line for each part: numbers | where | name. You can change a name or delete a line. Do not change the numbers."
+      placeholder: "0045711D-73696EA9 | mission, part 3 | Your name for it"
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Mission & Moments Replay
+    validations:
+      required: false
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes (optional)
+      description: For example, what happens in a part, if the name does not say it. No text copied from the game, please.
+    validations:
+      required: false

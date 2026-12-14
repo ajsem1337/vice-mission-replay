@@ -1,0 +1,13 @@
+backups/
+notes/
+/media/
+build/
+dist/
+*.log
+starts.txt
+rules.txt
+flow.txt
+details.txt
+content.txt
+tiles/
+game/

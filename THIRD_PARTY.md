@@ -1,0 +1,31 @@
+# Third-party material
+
+## ViceHook `menu/storylist.h`
+
+- File: `tools/mission-replay/third_party/storylist.h`, copied unchanged from https://github.com/0x000NULL/vicehook (`menu/storylist.h`, branch `v0.9.1`, commit 5bc1fdd). It has all 266 missions with their chapter, order and kind.
+- The list comes from the story data of the save editor by the same author (https://projects.ethanaldrich.net/gta6-save-editor). The author added it to ViceHook for this mod: https://github.com/0x000NULL/vicehook/discussions/12.
+- Copyright (c) 2026 Ethan Aldrich. MIT License, full text in `tools/mission-replay/third_party/LICENSE-vicehook.txt`.
+- The license covers the list: which node is which mission, and its chapter, order and kind. The mission titles are text of the game and belong to the publisher of the game. The license does not cover them.
+
+## ViceHook `src/flow.cpp`, `src/patterns.cpp` and `tools/landmarks.py`
+
+- `tools/mission-replay/flow_read.h` has code from `src/flow.cpp`. `tools/mission-replay/MissionReplay.cpp` uses its places of the script heaps. `tools/lists/get-lists.ps1` reads the start places in the way of `tools/landmarks.py`.
+- Copyright (c) 2026 Ethan Aldrich. MIT License, same text as above.
+
+## Facts without code
+
+- VISE (https://github.com/letilav0/VISE, MIT, Copyright (c) 2026 letilav0): mission stages and how the game starts at one, and the table of functions for a page in VISE Menu.
+- OpenRage (https://github.com/ragetools/openrage) and vi-natives (https://github.com/ragetools/vi-natives): names and descriptions of game functions. The OpenRage tools (MIT, full text in `tools/stages/LICENSE-openrage.txt`) made the list in `tools/stages`. The repository vi-natives has no license, so we use only facts from it.
+- gta6-mission-replay (https://github.com/PhialsBasement/gta6-mission-replay, GPL-3.0): which functions switch a mission on again.
+- Save editor by Ethan Aldrich (https://projects.ethanaldrich.net/gta6-save-editor): its public description of the save format, for the date and the checksums of an autosave.
+
+## Pictures and data of the game
+
+- This repository and the zip have no story pictures, recap texts, start places or start rules. Players make these from their own copy with `tools/lists/get-lists.ps1`.
+- `docs/media/banner.jpg`, `cover.jpg` and `icon.png` were made with AI tools for this mod.
+- The other pictures in `docs/media` are screenshots of the mod in the game. The game in them belongs to its publisher. The story picture and text of the recap are blurred.
+
+## vicerpf
+
+- `tools/lists/get-lists.ps1` downloads vicerpf 0.3.3 (https://github.com/0x000NULL/vicerpf, MIT) after the player says yes. It is not part of this repository.
+- `tools/lists/missions.txt` has the mission ids of ViceHook's `storylist.h` and those of `more_ids.h`.

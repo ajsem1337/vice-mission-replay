@@ -1,0 +1,64 @@
+# Reads the issues of the "Scene names" form (docs/DEVELOPER.md).
+#   A new or changed form: checks each line, writes a table, and adds the label "ready for review" or "needs a fix".
+#   The comment "/approve CODE", from the owner of the repository: puts the names into tools/stages/stages.txt and closes the
+#   issue. The table has the code, and the code is made from the names. If the form changed, the code does not fit any more,
+#   and nothing goes in. So nobody can change the names between the look of the owner and the approval.
+# The text of an issue or a comment comes from a stranger. Only names.py reads it, from the event file, and never the shell.
+name: Scene names
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+permissions: {}
+concurrency:
+  group: scene-names
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.event_name == 'issues' && startsWith(github.event.issue.title, '[Scene names]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: names
+        run: python3 tools/stages/names.py check "$GITHUB_EVENT_PATH" report.md >> "$GITHUB_OUTPUT"
+      - run: |
+          gh label create "scene names" --color 5319e7 --force
+          gh label create "ready for review" --color 0e8a16 --force
+          gh label create "needs a fix" --color d93f0b --force
+          if [ "$GOOD" = "true" ]; then add="ready for review" drop="needs a fix"; else add="needs a fix" drop="ready for review"; fi
+          gh issue edit "$ISSUE" --add-label "scene names,$add" --remove-label "$drop"
+          gh issue comment "$ISSUE" --body-file report.md --edit-last --create-if-none
+        env:
+          GOOD: ${{ steps.names.outputs.good }}
+  apply:
+    if: github.event_name == 'issue_comment' && !github.event.issue.pull_request && startsWith(github.event.comment.body, '/approve ') && github.event.comment.user.login == github.repository_owner && startsWith(github.event.issue.title, '[Scene names]') && github.event.issue.state == 'open'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: names
+        run: python3 tools/stages/names.py apply "$GITHUB_EVENT_PATH" report.md >> "$GITHUB_OUTPUT"
+      - if: steps.names.outputs.good != 'true'
+        run: gh issue comment "$ISSUE" --body-file report.md
+      - if: steps.names.outputs.good == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tools/stages/stages.txt tools/stages/player_names.txt
+          git diff --cached --quiet || { git commit -m "Scene names from issue $ISSUE" && git push; }
+          gh issue comment "$ISSUE" --body-file report.md
+          gh issue close "$ISSUE"
