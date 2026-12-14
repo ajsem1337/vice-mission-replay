@@ -8,7 +8,7 @@
 
 **Play your finished story missions again in LarpCity or Vodka, from the beginning or from your favorite part.** The story mode has no replay menu. This mod adds one.
 
-**[⬇ Download](https://github.com/bwcon/vice-mission-replay/releases)** · press **F5** (or **LB + left stick click**) in the game
+**[⬇ Download](https://github.com/bwcon/vice-mission-replay/releases)** · **[▶ Watch the videos](https://bwcon.github.io/vice-mission-replay/)** · press **F5** (or **LB + left stick click**) in the game
 
 > [!CAUTION]
 > **Protect your saves. Read this before your first replay.**
