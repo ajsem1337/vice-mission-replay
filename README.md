@@ -34,6 +34,14 @@ A replay is a session that you throw away:
 | **Choose a part** | **Read the page and start** |
 | ![The parts of a mission](docs/media/scene-list.jpg) | ![The start page](docs/media/start-page.jpg) |
 
+**Find a part and mark it as a favorite**
+
+![A clip of the menu](docs/media/clip-menu.webp)
+
+**Jump from part to part in a mission**
+
+![A clip of two jumps in Day Release](docs/media/clip-jump.webp)
+
 The recap picture and text are blurred here. In the game you see them. They come from your own game.
 
 **No spoilers in the menu:** it shows only story missions that you finished.
@@ -58,8 +66,11 @@ The mod also knows the folders of [LarpCity](https://github.com/larpcity/larp), 
    ├── MissionReplay.asi   <- copy this
    └── MissionReplay       <- and this folder
    ```
-4. **Open** the folder `mods\MissionReplay` and double-click **Get lists.cmd**. Type **Y** when it asks for a download. Wait until it says "Done". The story pictures and recaps take one or two minutes more.
-5. **Start the game.** The message "Mission & Moments Replay on" tells you that it works.
+4. **Open** the folder `mods\MissionReplay` and double-click **Get lists.cmd**. This step is necessary: without it, the menu has no mission data.
+5. **Type Y** when it asks for a download. It gets [vicerpf](https://github.com/0x000NULL/vicerpf) (5 MB), the free tool that reads your game files. Wait until it says "Done". The story pictures and recaps take one or two minutes more.
+6. **Start the game.** The message "Mission & Moments Replay on" tells you that it works.
+
+**You have an older version?** Close the game, copy the new files over the old ones, and run **Get lists.cmd** again. Your favorites, names, settings and save backups stay.
 
 <details>
 <summary>What does Get lists.cmd do?</summary>
@@ -93,7 +104,7 @@ powershell -ExecutionPolicy Bypass -File tools\get-lists.ps1 -Game "GAME" -Vicer
 2. Get out of your car and press **F5**, or **LB + left stick click**.
 3. Choose a chapter, a mission, and a part.
 4. Read the page and press **Enter** or **A**. Wait about 15 seconds. Do not pause during that time.
-5. Go to the dot on the screen and start the mission as usual. If the mission needs your partner, the mod calls them with the "Meet Up" of the game. Wait until they arrive.
+5. Wait until the message on the screen is gone. Then go to the dot and start the mission as usual. You can land 40 m or more from it, because the game locks a mission when you arrive too close. If the mission needs your partner, the mod calls them with the "Meet Up" of the game. Wait until they arrive.
 6. When you are done, **load your manual save**.
 7. Wait about a minute for the message "The autosave is your real story again".
 
@@ -156,11 +167,11 @@ During a replay, you see REPLAY MODE on the screen. Press F5 in the mission to g
 
 | Problem | What to do |
 |---|---|
-| "The mission data is missing" | Close the game and run `Get lists.cmd`, step 4 of the installation. |
+| "The mission data is missing" | Close the game and run `Get lists.cmd`, steps 4 and 5 of the installation. |
 | "The jump got stuck" | Load your manual save and start the replay again. |
 | You are at the mission start, not at the part | This is normal. Start the mission, then it jumps. |
 | Your partner does not come | Choose "Meet Up" yourself. |
-| The mission shows a lock | Wait a moment. If the lock stays, load your save and change the method on the start page. |
+| The mission shows a lock | Walk about 50 m away and come back. If the lock stays, load your save and change the method on the start page. |
 | Wrong clothes, or another car than you remember | Start one part earlier. |
 | A mission does not start | Load your manual save. Then open an [issue](https://github.com/bwcon/vice-mission-replay/issues) with the mission name and the file `mods\MissionReplay\replay.log`. |
 
@@ -215,7 +226,8 @@ You need the Visual Studio 2022 Build Tools. Run `tools\mission-replay\build.cmd
 
 This mod stands on the work of others:
 
-- **[Ethan Aldrich](https://github.com/0x000NULL)** made [ViceHook](https://github.com/0x000NULL/vicehook), which loads this mod and does the story jump. He also added the list of all 266 missions to it for this mod, made [vicerpf](https://github.com/0x000NULL/vicerpf), and described the save format in his [save editor](https://projects.ethanaldrich.net/gta6-save-editor).
+- **[Ethan Aldrich](https://github.com/0x000NULL)** made [ViceHook](https://github.com/0x000NULL/vicehook), which loads this mod and does the story jump. He also added the list of all 266 missions to it for this mod, and described the save format in his [save editor](https://projects.ethanaldrich.net/gta6-save-editor).
+- **[vicerpf](https://github.com/0x000NULL/vicerpf)**, also by Ethan Aldrich, reads the game files. `Get lists.cmd` uses it to make the mission data, the story pictures and the recaps on your PC. Without it, the mod has no mission data.
 - **[letilav0](https://github.com/letilav0)** made [VISE](https://github.com/letilav0/VISE), with the first description of mission parts, and the menu that can show our page.
 - **[ragetools](https://github.com/ragetools)** made [OpenRage](https://github.com/ragetools/openrage) and [vi-natives](https://github.com/ragetools/vi-natives). Their tools and notes made the list of parts possible.
 - **[PhialsBasement](https://github.com/PhialsBasement)** showed how to start a mission again without a story jump, in [gta6-mission-replay](https://github.com/PhialsBasement/gta6-mission-replay) for the PS5.

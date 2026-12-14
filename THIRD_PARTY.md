@@ -23,9 +23,10 @@
 
 - This repository and the zip have no story pictures, recap texts, start places or start rules. Players make these from their own copy with `tools/lists/get-lists.ps1`.
 - `docs/media/banner.jpg`, `cover.jpg` and `icon.png` were made with AI tools for this mod.
-- The other pictures in `docs/media` are screenshots of the mod in the game. The game in them belongs to its publisher. The story picture and text of the recap are blurred.
+- The other pictures and the clips in `docs/media` are screenshots and recordings of the mod in the game. The game in them belongs to its publisher. The story picture and text of the recap are blurred.
 
 ## vicerpf
 
-- `tools/lists/get-lists.ps1` downloads vicerpf 0.3.3 (https://github.com/0x000NULL/vicerpf, MIT) after the player says yes. It is not part of this repository.
+- vicerpf by Ethan Aldrich (https://github.com/0x000NULL/vicerpf, MIT License) reads the files of the game.
+- `tools/lists/get-lists.ps1` downloads vicerpf 0.3.3 after the player says yes, and compares its checksum. It is not part of this repository or the zip.
 - `tools/lists/missions.txt` has the mission ids of ViceHook's `storylist.h` and those of `more_ids.h`.
