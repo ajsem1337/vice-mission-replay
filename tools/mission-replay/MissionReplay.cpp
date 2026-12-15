@@ -16,12 +16,14 @@
 #include <psapi.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -32,6 +34,7 @@
 
 #include "flow_read.h"
 #include "flow_rules.h"
+#include "net_read.h"
 #include "player_lists.h"
 #include "more_ids.h"
 #include "third_party/storylist.h"  // MIT, (c) 2026 Ethan Aldrich: node -> title, kind, chapter
@@ -364,7 +367,7 @@ static std::string stageLabel(const Stages& s, int i) {
     n[0] = static_cast<char>(toupper(static_cast<unsigned char>(n[0])));
     return n;
 }
-// The player's own names win over those of stages.txt.
+// Later names win: first stages.txt, then the good names from all players, then the player's own names.
 static void applyNames(Stages& s, const std::vector<SceneName>& names) {
     for (const SceneName& n : names)
         if (n.script == s.script)
@@ -416,6 +419,11 @@ static Place blockAt(int corner, float width, float height) {
     return {right ? 0.985f - width : 0.015f, top ? 0.104f : 0.80f - height};  // under the FPS text, above the map
 }
 
+// The good names from all players. The workflow scene-names.yml puts each name there that the owner approved.
+static const wchar_t* const kNamesHost = L"raw.githubusercontent.com";
+static const wchar_t* const kNamesPath = L"/bwcon/vice-mission-replay/main/tools/stages/player_names.txt";
+constexpr size_t kNamesBytes = 1 << 20;
+
 #ifdef MR_SELFTEST
 #undef NDEBUG
 #include <cassert>
@@ -429,6 +437,13 @@ static std::string slurp(const std::string& path) {
     return out;
 }
 int main(int argc, char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "online")) {  // a check of the real download
+        std::string text, none;
+        const bool came = readWeb(kNamesHost, kNamesPath, kNamesBytes, text), wrong = readWeb(kNamesHost, L"/bwcon/vice-mission-replay/main/no-such-file", kNamesBytes, none);
+        const bool big = readWeb(kNamesHost, kNamesPath, 100, none), host = readWeb(L"no-such-host.invalid", L"/", 100, none);
+        printf("came %d, %zu names. Must be 0: missing file %d, too big %d, no host %d\n", came, parseSharedNames(text).size(), wrong, big, host);
+        return came && !wrong && !big && !host && !parseSharedNames(text).empty() ? 0 : 1;
+    }
     if (argc == 2) {  // a check with the folder of a real save (SARC...\v1): only reads
         std::string data = slurp(std::string(argv[1]) + "\\0"), info = slurp(std::string(argv[1]) + "\\1");
         const std::string old = data;
@@ -579,6 +594,20 @@ int main(int argc, char** argv) {
     Stages named = stages;
     applyNames(named, {own, {1, 0xF5C6C29F, false, "Other script"}});
     assert(own.sent && stageLabel(named, 2) == "The jet ski race" && stageLabel(named, 1) == "Drive to club");
+    const auto shared = parseSharedNames("7937EE84 FF44002E A_good_name\r\n7937EE84 F5C6C29F Club|_drive\nbad line\n7937EE84 FF44002E \n7937EE84-FF44002E No\n0x37EE84 FF44002E No\n");
+    assert(shared.size() == 2 && shared[0].script == stages.script && shared[0].name == "A good name" && shared[1].stage == 0xF5C6C29F && shared[1].name == "Club drive");
+    assert(parseSharedNames("<!DOCTYPE html>\n<html>\n").empty() && parseSharedNames("404: Not Found").empty() && parseSharedNames("").empty());
+    assert(parseSharedNames("7937EE84 FF44002E A_good_name\n7937EE84 F5C6C29F Clu").empty());  // the end is missing
+    Stages both = stages;
+    applyNames(both, shared), applyNames(both, {own});
+    assert(stageLabel(both, 2) == "The jet ski race" && stageLabel(both, 1) == "Club drive");
+    const auto clash = clashesOf({own, {own.script, 0x33824F3B, false, "Mine only"}, {own.script, 0xF5C6C29F, false, "club Drive"}}, shared, {});
+    assert(clash.size() == 1 && clash[0].own.name == "The jet ski race" && clash[0].shared == "A good name" && clashesOf({}, shared, {}).empty());
+    const std::vector<SceneName> builtin{{own.script, 0x33824F3B, true, "Intro cutscene"}, {own.script, 0xFF44002E, true, "Built in"}};
+    const auto test = clashesOf({{own.script, 0x33824F3B, false, "Test"}, own}, shared, builtin);
+    assert(test.size() == 2 && test[0].shared == "Intro cutscene" && test[1].shared == "A good name");  // the shared name counts first
+    assert(clashesOf({{own.script, 0x33824F3B, true, "Waits for review"}}, shared, builtin).empty() && clashesOf({{own.script, 0x33824F3B, false, "Intro Cutscene"}}, shared, builtin).empty());
+    assert(sharedText(shared) == "7937EE84 FF44002E A_good_name\n7937EE84 F5C6C29F Club_drive\n" && parseSharedNames(sharedText(shared)).size() == 2);
     const Submission sub = submissionOf(named, 2, own.name);
     assert(submissionLine(sub) == "7937EE84-FF44002E | " + std::string(missionOf(named)->title) + ", part 3 | The jet ski race\n" && sub.late == (missionOf(named)->chapter > 3));
     std::vector<size_t> used;
@@ -905,7 +934,7 @@ static bool backupSaves(std::string& name) {
 
 // ---- Replay --------------------------------------------------------------------------------------
 
-static const char* const kVersion = "0.14.0";
+static const char* const kVersion = "1.5.0";
 enum Phase { IDLE, JUMPING, LANDING, REPLAY, SAVING, SURVEY };
 static Phase g_phase = IDLE;
 static Row g_now;
@@ -1695,8 +1724,14 @@ static void toggleFavorite(const std::string& id, uint32_t stage) {
     saveFavorites();
 }
 
+// The good names from all players. "Update scene names" and "Get lists.cmd" write this file.
+static fs::path sharedFile() { return gameDir() / L"shared-names.txt"; }
+static std::vector<SceneName> g_builtin;  // the names in stages.txt, as the menu shows them
 static void loadStages() {
+    g_builtin.clear();
     g_stages.clear();
+    std::ifstream in(sharedFile(), std::ios::binary);
+    const std::vector<SceneName> shared = parseSharedNames({std::istreambuf_iterator<char>(in), {}});
     std::ifstream f(g_dir / L"stages.txt");
     std::string line;
     Stages s;
@@ -1709,6 +1744,9 @@ static void loadStages() {
                 return i >= 0 && s.list[i].name == n.name;
             }), g_names.end());
             if (g_names.size() != before) saveNames();
+            for (size_t i = 0; i < s.list.size(); i++)
+                if (!s.list[i].name.empty()) g_builtin.push_back({s.script, s.list[i].hash, true, stageLabel(s, static_cast<int>(i))});
+            applyNames(s, shared);
             applyNames(s, g_names);
             g_stages.push_back(s);
         }
@@ -2151,7 +2189,7 @@ static void tickReplay() {
 // ---- Menu ----------------------------------------------------------------------------------------
 
 enum Key { K_NONE, K_TOGGLE, K_UP, K_DOWN, K_PAGEUP, K_PAGEDOWN, K_LEFT, K_RIGHT, K_TABLEFT, K_TABRIGHT, K_OK, K_BACK, K_FAVORITE, K_RENAME, K_ESCAPE, K_CHAR };
-enum Level { L_CHAPTERS, L_MISSIONS, L_CONFIRM, L_MOMENTS, L_PARTS, L_FAVS, L_NAME };
+enum Level { L_CHAPTERS, L_MISSIONS, L_CONFIRM, L_MOMENTS, L_PARTS, L_FAVS, L_NAME, L_CLASH };
 constexpr int kPage = 14;
 struct Press { Key key; bool held; char c = 0; };
 static std::vector<Row> g_all, g_rows;  // every mission on offer, and those of the open tab and chapter
@@ -2330,6 +2368,12 @@ static void loadRules() {
     }
 }
 
+// "Update scene names", see updateNames.
+enum Update { U_NONE, U_BUSY, U_CAME, U_FAILED };
+static std::atomic<int> g_update{U_NONE};
+static std::string g_updateText;                // of the thread while U_BUSY
+static std::string g_updateRow, g_updateSay;    // the result, in the menu
+
 // In a running replay, F5 shows the parts of the mission, never the list of missions.
 static void openMoments() {
     if (g_stages.empty()) return say("stages.txt is missing: see the README");
@@ -2365,6 +2409,7 @@ static void openMenu() {
     if (g_phase == REPLAY && g_playing && !g_finished) return openMoments();
     std::error_code survey;
     if (fs::exists(g_dir / L"survey.on", survey)) return startSurvey();
+    if (g_update == U_NONE) g_updateRow.clear();
     refreshLists();
     if (std::error_code none; g_starts.empty() || g_rules.empty() || !fs::exists(gameDir() / L"flow.txt", none))
         say("The mission data is missing. Close the game and run \"Get lists.cmd\" in the folder mods\\MissionReplay");
@@ -2412,14 +2457,18 @@ static void startName(const Stages& s, int i, Level back) {
     g_edit = {s.script, s.list[i].hash, own ? s.list[i].name : "", back};
     g_level = L_NAME;
 }
+// After a change of names: the lists again, and the parts on the screen.
+static void reloadNames() {
+    loadStages();
+    for (Stages* s : {&g_parts, &g_moments})
+        if (const Stages* now = scriptOf(s->script); s->script && now) *s = *now;
+}
 static void saveName() {
     const std::string name = cleanName(g_edit.text);
     g_names.erase(std::remove_if(g_names.begin(), g_names.end(), [](const SceneName& n) { return n.script == g_edit.script && n.stage == g_edit.stage; }), g_names.end());
     if (!name.empty()) g_names.push_back({g_edit.script, g_edit.stage, false, name});
     saveNames();
-    loadStages();
-    for (Stages* s : {&g_parts, &g_moments})
-        if (const Stages* now = scriptOf(s->script); s->script && now) *s = *now;
+    reloadNames();
     g_level = g_edit.back;
 }
 
@@ -2449,6 +2498,118 @@ static void sendNames() {
         (unsentNames() ? ". Then send again for the other " + std::to_string(unsentNames()) : ""));
 }
 
+// "Update scene names": gets the good names from all players. A thread reads the file, so the game never waits for it, and the
+// script thread takes the text. The names that the player typed are in another file, and they win. If the new list has
+// other names for the same parts, the player chooses first.
+enum Take { TAKE_KEEP, TAKE_ALL, TAKE_UNNAMED, TAKES };
+static std::vector<SceneName> g_fresh;     // the new list, while the player chooses
+static std::vector<NameClash> g_clashes;
+static int g_clashSel, g_clashTop;
+constexpr int kClashRows = kPage - 7;      // the names that fit on the page
+static bool readShared() {
+#ifdef MR_NOBROWSER  // the test has no internet: a file in place of it
+    std::ifstream f(g_dir / L"test-online.txt", std::ios::binary);
+    g_updateText.assign(std::istreambuf_iterator<char>(f), {});
+    return f.is_open();
+#else
+    return readWeb(kNamesHost, kNamesPath, kNamesBytes, g_updateText);
+#endif
+}
+static DWORD WINAPI updateThread(void* self) {
+    g_update = readShared() ? U_CAME : U_FAILED;
+    FreeLibraryAndExitThread(static_cast<HMODULE>(self), 0);
+}
+static void updateNames() {
+    if (g_update != U_NONE) return;
+    HMODULE self = nullptr;  // the plugin cannot unload while the thread runs
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&updateThread), &self)) return;
+    g_update = U_BUSY;
+    g_updateRow = "looking...", g_updateSay = "Looking for new scene names";
+    if (const HANDLE t = CreateThread(nullptr, 0, updateThread, self, 0, nullptr)) CloseHandle(t);
+    else FreeLibrary(self), g_update = U_FAILED;
+}
+static bool writeShared(const std::vector<SceneName>& names) {  // first a new file, then its name: an error never leaves half a list
+    std::error_code e;
+    fs::create_directories(gameDir(), e);
+    const fs::path fresh = gameDir() / L"shared-names.new";
+    std::ofstream f(fresh, std::ios::binary | std::ios::trunc);
+    f << sharedText(names);
+    f.close();
+    return f && MoveFileExW(fresh.c_str(), sharedFile().c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+static void updateFailed() {
+    g_updateRow = "did not work", g_updateSay = "The list of scene names did not come. The names that you have stay";
+}
+// TAKE_KEEP: the whole list, but the player's own names stay on top. TAKE_ALL: the own names with another shared name go to
+// names-old.txt. TAKE_UNNAMED: only names for parts that show "Part 7" now, so no name on the screen changes.
+static void takeNames(Take how) {
+    loadStages();
+    const std::vector<Stages> before = g_stages;
+    std::vector<SceneName> list = g_fresh;
+    if (how == TAKE_UNNAMED) {
+        std::ifstream in(sharedFile(), std::ios::binary);
+        list = parseSharedNames({std::istreambuf_iterator<char>(in), {}});
+        for (const SceneName& n : g_fresh)
+            if (const Stages* s = scriptOf(n.script))
+                if (const int i = stageIndex(*s, n.stage); i >= 0 && s->list[i].name.empty()) list.push_back(n);
+    }
+    if (!list.empty() && !writeShared(list)) return updateFailed();
+    if (how == TAKE_ALL && !g_clashes.empty()) {
+        std::ofstream old(g_dir / L"names-old.txt", std::ios::app);
+        for (const NameClash& c : g_clashes) old << sharedText({c.own});
+        old.close();
+        if (!old) return updateFailed();
+        g_names.erase(std::remove_if(g_names.begin(), g_names.end(), [](const SceneName& n) {
+            return std::any_of(g_clashes.begin(), g_clashes.end(), [&](const NameClash& c) { return c.own.script == n.script && c.own.stage == n.stage; });
+        }), g_names.end());
+        saveNames();
+    }
+    reloadNames();
+    size_t changed = 0;
+    for (size_t i = 0; i < g_stages.size() && i < before.size(); i++)
+        for (size_t k = 0; k < g_stages[i].list.size() && k < before[i].list.size(); k++) changed += g_stages[i].list[k].name != before[i].list[k].name;
+    g_updateRow = changed ? std::to_string(changed) + " new" : "up to date";
+    g_updateSay = changed ? std::to_string(changed) + (changed == 1 ? " new scene name" : " new scene names") : "The scene names are up to date";
+    logf("scene names: choice %d, %zu in the list, %zu new, %zu own names are different", how, g_fresh.size(), changed, g_clashes.size());
+}
+// Below the chapters: replay text, send names if there are some, update names.
+static int chapterRows() { return static_cast<int>(g_chapters.size()) + 2 + !g_names.empty(); }
+static int updateRow() { return chapterRows() - 1; }
+static void chooseNames(Take how) {  // from the page
+    takeNames(how);
+    say(g_updateSay);
+    showChapters(g_tab);
+    g_chapterSel = updateRow();
+}
+// Each frame. True: there is a result in g_updateSay.
+static bool tickUpdate() {
+    const int state = g_update;
+    if (state != U_CAME && state != U_FAILED) return false;
+    loadStages();
+    g_fresh = state == U_CAME ? parseSharedNames(g_updateText) : std::vector<SceneName>{};
+    g_clashes = clashesOf(g_names, g_fresh, g_builtin);
+    g_clashes.erase(std::remove_if(g_clashes.begin(), g_clashes.end(), [](const NameClash& c) {  // only parts that this version has
+        const Stages* s = scriptOf(c.own.script);
+        return !s || stageIndex(*s, c.own.stage) < 0;
+    }), g_clashes.end());
+    g_update = U_NONE;
+    if (g_fresh.empty()) {
+        updateFailed();
+        logf("scene names: %s, %zu bytes", state == U_CAME ? "not a good list" : "no connection", g_updateText.size());
+    } else if (!g_clashes.empty() && g_open && g_level == L_CHAPTERS) {
+        g_updateRow.clear();
+        g_clashSel = g_clashTop = 0;
+        g_level = L_CLASH;
+        return false;
+    } else {  // nothing to choose, or the player is on another page: the own names stay
+        takeNames(TAKE_KEEP);
+        if (!g_clashes.empty()) g_updateSay += ". Your own names stay. To change that, update in the F5 menu";
+    }
+    if (g_open) say(g_updateSay);
+    if (g_open && g_level == L_FAVS && !g_favAsk) buildFavorites();
+    return true;
+}
+
 static int g_corner;
 static void loadCorner() {
     wchar_t w[32];
@@ -2463,7 +2624,6 @@ static void setCorner(int corner) {
     WritePrivateProfileStringW(L"MissionReplay", L"corner", std::wstring(name.begin(), name.end()).c_str(), iniPath().c_str());
 }
 
-static int chapterRows() { return static_cast<int>(g_chapters.size()) + 1 + !g_names.empty(); }  // and: replay text, send names
 static void menuKey(const Press& press) {
     const Key k = press.key;
     if (k == K_TOGGLE) {
@@ -2482,6 +2642,7 @@ static void menuKey(const Press& press) {
         if (k == K_BACK) g_open = false;
         else if ((k == K_OK || k == K_RIGHT) && g_chapterSel == static_cast<int>(g_chapters.size())) setCorner((g_corner + 1) % CORNERS);
         else if (k == K_LEFT && g_chapterSel == static_cast<int>(g_chapters.size())) setCorner((g_corner + CORNERS - 1) % CORNERS);
+        else if (k == K_OK && g_chapterSel >= updateRow()) updateNames();
         else if (k == K_OK && g_chapterSel > static_cast<int>(g_chapters.size())) sendNames();
         else if (k == K_OK) showMissions();
         else if (step) g_chapterSel = moveSel(g_chapterSel, step, chapterRows(), !press.held);
@@ -2498,6 +2659,14 @@ static void menuKey(const Press& press) {
             g_favSel = moveSel(g_favSel, step, count, !press.held);
             g_favTop = scrollTop(g_favTop, g_favSel, kPage);
         }
+    } else if (g_level == L_CLASH) {
+        const int count = static_cast<int>(g_clashes.size());
+        if (press.held && !step) return;
+        if (k == K_BACK) showChapters(g_tab), g_chapterSel = updateRow(), g_updateRow = "not changed";
+        else if (k == K_OK) chooseNames(static_cast<Take>(g_clashSel));
+        else if (k == K_RIGHT && g_clashTop + kClashRows < count) g_clashTop += kClashRows;
+        else if (k == K_LEFT) g_clashTop = std::max(0, g_clashTop - kClashRows);
+        else if (step) g_clashSel = moveSel(g_clashSel, step, TAKES, !press.held);
     } else if (g_level == L_NAME) {
         if (k == K_CHAR && g_edit.text.size() < kNameMax) g_edit.text += press.c;
         else if (k == K_BACK && !g_edit.text.empty()) g_edit.text.pop_back();
@@ -2661,6 +2830,21 @@ static void draw() {
             vhText(l, x + 0.012f, ly, 0.022f, dim, 0);
             ly += rowH;
         }
+    } else if (g_level == L_CLASH) {
+        const int count = static_cast<int>(g_clashes.size());
+        const auto unsent = std::count_if(g_clashes.begin(), g_clashes.end(), [](const NameClash& c) { return !c.own.sent; });
+        vhText(count == 1 ? "1 of your names is different in the new list" : (std::to_string(count) + " of your names are different in the new list").c_str(), x + 0.012f, ly, 0.024f, pink, 0);
+        ly += rowH;
+        row("Keep my names, add the others", "", g_clashSel == TAKE_KEEP);
+        row("Use all new names", "replaces " + std::to_string(count) + " of yours", g_clashSel == TAKE_ALL);
+        row("Only name parts without a name", "changes no name", g_clashSel == TAKE_UNNAMED);
+        if (unsent) vhText((std::to_string(unsent) + (unsent == 1 ? " is" : " are") + " not sent yet (*). To share, go back and send first.").c_str(), x + 0.012f, ly, 0.02f, dim, 0);
+        ly += rowH;
+        vhText("Your name", x + 0.012f, ly, 0.02f, pink, 0);
+        vhText("New name", x + w - 0.012f, ly, 0.02f, pink, 2);
+        ly += rowH;
+        for (int i = g_clashTop; i < std::min(g_clashTop + kClashRows, count); i++) row(clip(g_clashes[i].own.name, 22) + (g_clashes[i].own.sent ? "" : " *"), clip(g_clashes[i].shared, 26), false);
+        if (count > kClashRows) vhText((std::to_string(g_clashTop + 1) + " to " + std::to_string(std::min(g_clashTop + kClashRows, count)) + " of " + std::to_string(count)).c_str(), x + w - 0.012f, y + 0.065f + rowH * (kPage - 1), 0.018f, dim, 2);
     } else if (g_level == L_FAVS) {
         const int count = static_cast<int>(g_favRows.size());
         for (int i = g_favTop; i < std::min(g_favTop + kPage, count); i++) row(g_favAsk && i == g_favSel ? clip(g_favRows[i].label, 32) : g_favRows[i].label, g_favAsk && i == g_favSel ? "remove it?" : "", i == g_favSel);
@@ -2693,7 +2877,8 @@ static void draw() {
             row("Chapter " + std::to_string(g_chapters[i]), std::to_string(n) + (n == 1 ? " mission" : " missions"), i == g_chapterSel);
         }
         row("Replay text", kCornerNames[g_corner], g_chapterSel == static_cast<int>(g_chapters.size()));
-        if (!g_names.empty()) row("Send scene names", unsentNames() ? std::to_string(unsentNames()) + " new" : "all sent", g_chapterSel > static_cast<int>(g_chapters.size()));
+        if (!g_names.empty()) row("Send scene names", unsentNames() ? std::to_string(unsentNames()) + " new" : "all sent", g_chapterSel == static_cast<int>(g_chapters.size()) + 1);
+        row("Update scene names", g_updateRow, g_chapterSel >= updateRow());
     } else if (g_level == L_MISSIONS) {
         const int count = static_cast<int>(g_rows.size());
         for (int i = g_top; i < std::min(g_top + kPage, count); i++)
@@ -2719,6 +2904,7 @@ static void draw() {
     vhText(g_level == L_MOMENTS    ? "A / Enter: go here   B / Backspace: close   Left / Right: favorite   R: name"
            : g_level == L_PARTS    ? "A / Enter: select   B / Backspace: back   Left / Right: favorite   R: name"
            : g_level == L_NAME     ? "Enter: save   Esc: cancel   Empty: the old name"
+           : g_level == L_CLASH    ? g_clashes.size() > kClashRows ? "A / Enter: choose   B / Backspace: change nothing   Left / Right: more names" : "A / Enter: choose   B / Backspace: change nothing"
            : g_level == L_FAVS && g_favAsk ? "A / Enter: yes, remove it   B / Backspace: no, keep it"
            : g_level == L_FAVS     ? "A / Enter: open   B / Backspace: close   LB RB / Q E: tab   Left / Right: remove"
            : g_level == L_CONFIRM  ? "A / Enter: start the replay   B / Backspace: back   Left / Right: method"
@@ -2746,6 +2932,7 @@ static void scriptMain() {
     for (;;) {
         vhWait(0);
         visePage();
+        if (tickUpdate()) vmSay(g_updateSay);
         readPad();
         repeatKey();
         std::vector<Press> keys;

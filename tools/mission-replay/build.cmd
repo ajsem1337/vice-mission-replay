@@ -6,7 +6,7 @@ if not exist build mkdir build
 cl /nologo /EHsc /std:c++17 /W4 /DMR_SELFTEST MissionReplay.cpp /Fo:build\ /Fe:build\mr_selftest.exe || exit /b 1
 build\mr_selftest.exe || exit /b 1
 cl /nologo /O2 /EHsc /std:c++17 /W4 /MT /LD MissionReplay.cpp /Fo:build\ /Fe:build\MissionReplay.asi user32.lib shell32.lib || exit /b 1
-rem The same plugin, but without the browser, against a fake ViceHook and a fake VISE Menu, for 10 seconds.
+rem The same plugin, but without the browser, against a fake ViceHook and a fake VISE Menu, for 17 seconds.
 if exist build\fake rmdir /s /q build\fake
 mkdir build\fake\MissionReplay
 cl /nologo /EHsc /std:c++17 /W4 /MT /LD /DMR_NOBROWSER MissionReplay.cpp /Fo:build\ /Fe:build\fake\MissionReplay.asi user32.lib shell32.lib || exit /b 1

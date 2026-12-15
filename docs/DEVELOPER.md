@@ -8,6 +8,7 @@ Players: read the [README](../README.md).
 |---|---|
 | `tools/mission-replay/MissionReplay.cpp` | The plugin |
 | `tools/mission-replay/player_lists.h` | Favorites, scene names, and the address of the form |
+| `tools/mission-replay/net_read.h` | Reads the list of good names from GitHub |
 | `tools/mission-replay/replay_car.inc` | Brings the current car of the player |
 | `tools/mission-replay/replay_partner.inc` | Asks the game to bring the partner |
 | `tools/mission-replay/vise_page.inc` | The page in VISE Menu |
@@ -76,7 +77,9 @@ To review a form:
 1. The workflow `scene-names.yml` checks each new form. It writes a table and adds the label `ready for review` or `needs a fix`. To see your list, filter the issues by `ready for review`.
 2. Edit the issue if a name is not good: change the name or delete its line. The table changes too.
 3. Copy the line `/approve CODE` below the table into a new comment. The workflow puts the names into `stages.txt` and `player_names.txt`, commits, and closes the issue. Only the owner of the repository can do this. The code is only for the names in that table. If the form changed, the workflow changes nothing and asks you to read the new table.
-4. Make a release. The names are then in the menu of all players.
+4. The names are now online. Players get them with "Update scene names" or with `Get lists.cmd`, some minutes after the commit. The next release has them in its `stages.txt`.
+
+The update reads `tools/stages/player_names.txt` from the branch `main` of this repository (`kNamesPath`), and writes it to `game\shared-names.txt`. So do not move or rename that file: older versions of the mod look for it there. The text comes from the internet, so `parseSharedNames` leaves out bad lines. A text without good lines does not replace the old list. Names win in this order: the name that the player typed, the shared name, the name in `stages.txt`. If a typed name and the name from the lists are different, the menu asks the player. A name in `stages.txt` counts only for typed names that were not sent, because the other ones wait for the review. (`takeNames` has the three choices). From VISE Menu and `Get lists.cmd`, the typed names stay. Run `build\mr_selftest.exe online` to check the real download.
 
 Forms with "SPOILERS" in the subject have names from chapters 4 and 5, or from a mission that the list does not know.
 

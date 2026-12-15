@@ -26,7 +26,7 @@ struct VmExt {
     int (*setInfo)(VmHandle, const char* text);
 };
 
-enum VmRow { V_FAVORITE, V_OPEN, V_MARK, V_MENU, V_SEND, V_CORNER };
+enum VmRow { V_FAVORITE, V_OPEN, V_MARK, V_MENU, V_SEND, V_UPDATE, V_CORNER };
 static const VmExt* g_vm;  // the menu that has our page now
 static VmHandle g_vmPage, g_vmInfoRow, g_vmCorner;
 static std::string g_vmInfo;
@@ -79,6 +79,7 @@ static bool vmAdd(const VmExt* e) {
     ok &= !e->registerHeader(page, "Menu and settings", &h);
     ok &= !e->registerAction(page, "Open the Mission & Moments Replay menu", "All missions and parts. It opens when you close this menu.", vmAction, user(V_MENU), &h);
     ok &= !e->registerAction(page, "Send scene names", "Opens a form in your browser with the names that you gave to parts.", vmAction, user(V_SEND), &h);
+    ok &= !e->registerAction(page, "Update scene names", "Gets the newest names for parts from GitHub. The names that you typed stay.", vmAction, user(V_UPDATE), &h);
     ok &= !e->registerList(page, "Replay text", "The corner of the REPLAY MODE text.", kCornerNames, CORNERS, g_corner, vmPress, user(V_CORNER), &g_vmCorner);
     if (!ok) vmRemove();
     return ok;
@@ -105,6 +106,7 @@ static void vmApply(const VmPress& p) {
         case V_FAVORITE: g_vmPick = p.value; break;
         case V_CORNER: setCorner(g_vmCornerShown = p.value); break;
         case V_SEND: sendNames(), vmSay(g_names.empty() ? "No scene names yet: press R on a part in the F5 menu" : "Your browser has the form. Read it and press Create"); break;
+        case V_UPDATE: updateNames(), vmSay(g_updateSay); break;
         case V_MARK:
             if (!missionPlays() || stageIndex(g_moments, g_stageNow) < 0 || g_now.id.empty()) vmSay("This works while you play a mission in a replay");
             else {

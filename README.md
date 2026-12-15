@@ -71,7 +71,7 @@ The recap picture and text are blurred here. In the game you see them. They come
    └── MissionReplay       <- and this folder
    ```
 5. **Open** the folder `mods\MissionReplay` and double-click **Get lists.cmd**. This step is necessary: without it, the menu has no mission data.
-6. **Type Y** when it asks for a download. It gets [vicerpf](https://github.com/0x000NULL/vicerpf) (5 MB), the free tool that reads your game files. Wait until it says "Done". The story pictures and recaps take one or two minutes more.
+6. **Type Y** when it asks for a download. It gets [vicerpf](https://github.com/0x000NULL/vicerpf) (5 MB), the free tool that reads your game files, and the newest names for mission parts (a small text file). Wait until it says "Done". The story pictures and recaps take one or two minutes more.
 7. **Start the game.** The message "Mission & Moments Replay on" tells you that it works.
 
 **To update the mod later:** close the game, copy the new files over the old ones, and run **Get lists.cmd** again. Your favorites, names, settings and save backups stay.
@@ -87,12 +87,13 @@ The mission data, the story pictures and the recaps are part of the game, so the
 | `rules.txt` | The character, the partner and the hours that a mission needs |
 | `flow.txt` | What each step of the story changes |
 | `details.txt`, `tiles` | The recap text and picture of each mission |
+| `shared-names.txt` | The newest names for mission parts, from players. This file comes from GitHub, not from your game |
 
 To undo it, delete the folder `game`. To make it again, run the script again.
 
-To read the game files, the script downloads [vicerpf](https://github.com/0x000NULL/vicerpf), a free tool, and compares its checksum. It asks you first. Windows can warn you about a script from the internet. You can read `tools\get-lists.ps1` in Notepad before you run it. If the script does not find your game, it asks you for the folder: choose the one with the folder `pack` in it.
+To read the game files, the script downloads [vicerpf](https://github.com/0x000NULL/vicerpf), a free tool, and compares its checksum. It also gets the [list of names](tools/stages/player_names.txt) from this page. It asks you first. Windows can warn you about a script from the internet. You can read `tools\get-lists.ps1` in Notepad before you run it. If the script does not find your game, it asks you for the folder: choose the one with the folder `pack` in it.
 
-You can also run it by hand in the folder `mods\MissionReplay`, with your own vicerpf. Put your own game folder in place of `GAME`. Add `-NoRecap` if you do not want the pictures and recaps.
+You can also run it by hand in the folder `mods\MissionReplay`, with your own vicerpf. Put your own game folder in place of `GAME`. Add `-NoRecap` if you do not want the pictures and recaps, and `-NoNames` if you do not want the newest names.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\get-lists.ps1 -Game "GAME" -Vicerpf "C:\Tools\vicerpf.exe"
@@ -165,13 +166,24 @@ During a replay, you see REPLAY MODE on the screen. Press F5 in the mission to g
 
 **Names:** most parts have no name yet, and the menu shows "Part 7". Select a part, press **R**, and type a short name in your own words.
 
-**Share your names:** choose **Send scene names** at the end of the chapter list. Your browser opens a form on GitHub with everything filled in. Read it and press **Create**. The good names are in the next version. The mod itself sends nothing.
+**Share your names:** choose **Send scene names** at the end of the chapter list. Your browser opens a form on GitHub with everything filled in. Read it and press **Create**. I read each name before it goes into the list. The mod itself sends nothing.
+
+**Get the newest names:** choose **Update scene names**, the last row of the chapter list. The mod gets the list of good names from GitHub, and you see them at once. It does this only when you choose it.
+
+If a part that you named has another name in the new list or in the mod, you see both names and the mod asks you first. Names that you sent stay while they wait for the review, if the list has no name for that part yet.
+
+| Choice | What it does |
+|---|---|
+| Keep my names, add the others | Your names stay. All other names are the newest ones. |
+| Use all new names | Replaces your names on that page. A copy of them goes to `mods\MissionReplay\names-old.txt`. |
+| Only name parts without a name | Only parts like "Part 7" get a name. No name that you see now changes. |
 
 ## Problems
 
 | Problem | What to do |
 |---|---|
 | "The mission data is missing" | Close the game and run `Get lists.cmd`, steps 5 and 6 of the installation. |
+| "The list of scene names did not come" | Check your internet connection and try again. The menu works without it. |
 | "The jump got stuck" | Load your manual save and start the replay again. |
 | You are at the mission start, not at the part | This is normal. Start the mission, then it jumps. |
 | Your partner does not come | Choose "Meet Up" yourself. |
@@ -209,7 +221,7 @@ The file is `mods\MissionReplay\MissionReplay.ini`. Close the game, and write th
 <details>
 <summary>The page in VISE Menu</summary>
 
-If you have VISE Menu 0.5.0 or later, look in *Extensions & Custom Menus*, *Mission & Moments Replay*. There you can play a favorite, mark the part that you play now, send scene names, and move the replay text.
+If you have VISE Menu 0.5.0 or later, look in *Extensions & Custom Menus*, *Mission & Moments Replay*. There you can play a favorite, mark the part that you play now, send and update scene names, and move the replay text.
 
 </details>
 

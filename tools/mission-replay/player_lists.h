@@ -1,5 +1,5 @@
-// The two lists of the player: favorite moments (favorites.txt) and own scene names (names.txt), and the GitHub form
-// that sends the names. Pure functions, also built by the self-check.
+// The two lists of the player: favorite moments (favorites.txt) and own scene names (names.txt), the list of good names
+// from all players (game\shared-names.txt), and the GitHub form that sends the names. Pure functions, also built by the self-check.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -44,6 +44,51 @@ static bool parseSceneName(const std::string& line, SceneName& n) {
     n.sent = sent != 0;
     n.name = cleanName(line.substr(static_cast<size_t>(at)));
     return !n.name.empty();
+}
+
+// The good names from all players, as tools/stages/player_names.txt has them: "SCRIPT STAGE name_with_underscores". The text
+// comes from the internet, so a line that does not fit is left out. Empty: this is not the list, or the end is missing.
+static std::vector<SceneName> parseSharedNames(const std::string& text) {
+    std::vector<SceneName> all;
+    if (text.empty() || text.back() != '\n') return all;
+    for (size_t at = 0, end; (end = text.find('\n', at)) != std::string::npos; at = end + 1) {
+        const std::string line = text.substr(at, end - at);
+        if (line.size() < 19 || line[8] != ' ' || line[17] != ' ' || line.find_first_not_of("0123456789ABCDEF ") < 18) continue;
+        SceneName n{static_cast<uint32_t>(strtoul(line.substr(0, 8).c_str(), nullptr, 16)), static_cast<uint32_t>(strtoul(line.substr(9, 8).c_str(), nullptr, 16)), true, line.substr(18)};
+        std::replace(n.name.begin(), n.name.end(), '_', ' ');
+        n.name = cleanName(n.name);
+        if (!n.name.empty()) all.push_back(n);
+    }
+    return all;
+}
+
+static std::string sharedText(const std::vector<SceneName>& all) {
+    std::string out;
+    char b[24];
+    for (const SceneName& n : all) {
+        std::string name = n.name;
+        std::replace(name.begin(), name.end(), ' ', '_');
+        snprintf(b, sizeof(b), "%08X %08X ", n.script, n.stage);
+        out += b + name + '\n';
+    }
+    return out;
+}
+// A part where the player typed one name and the lists have another one: SHARED from all players, or BUILTIN, the names that
+// come with the mod. A name that was sent and waits for the review does not clash with a built-in one.
+struct NameClash { SceneName own; std::string shared; };
+static bool sameName(const std::string& a, const std::string& b) {  // "Intro Cutscene" and "Intro cutscene" are the same
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) { return tolower(x) == tolower(y); });
+}
+static std::vector<NameClash> clashesOf(const std::vector<SceneName>& own, const std::vector<SceneName>& shared, const std::vector<SceneName>& builtin) {
+    std::vector<NameClash> out;
+    for (const SceneName& n : own) {
+        const auto part = [&](const SceneName& v) { return v.script == n.script && v.stage == n.stage; };
+        const auto s = std::find_if(shared.rbegin(), shared.rend(), part);  // the last one counts
+        const auto b = std::find_if(builtin.begin(), builtin.end(), part);
+        const std::string* other = s != shared.rend() ? &s->name : b != builtin.end() && !n.sent ? &b->name : nullptr;
+        if (other && !sameName(*other, n.name)) out.push_back({n, *other});
+    }
+    return out;
 }
 
 static std::string urlEncode(const std::string& s) {

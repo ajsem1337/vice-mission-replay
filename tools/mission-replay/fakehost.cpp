@@ -95,6 +95,7 @@ static void expect(bool ok, const char* what) {
 static void open(int o) { reinterpret_cast<void (*)(int32_t)>(GetProcAddress(GetModuleHandleA("vise-menu.asi"), "testOpen"))(o); }
 static bool press(const char* label, int v = 0) { return reinterpret_cast<int (*)(const char*, int)>(GetProcAddress(GetModuleHandleA("vise-menu.asi"), "testPress"))(label, v) != 0; }
 static std::string row(const char* label, int i = 0) { return reinterpret_cast<const char* (*)(const char*, int)>(GetProcAddress(GetModuleHandleA("vise-menu.asi"), "testText"))(label, i); }
+static void online(const char* text) { std::ofstream(g_dir + "\\MissionReplay\\test-online.txt", std::ios::binary) << text; }  // in place of the internet
 static void shot(const char* name) { g_shot = fopen((g_dir + "\\" + name + ".txt").c_str(), "w"); }
 
 // One step every 200 ms. Only Safe Word is finished.
@@ -102,7 +103,7 @@ static void step(int n) {
     static std::string names;
     switch (n) {
         case 0: key(VK_F5); break;
-        case 1: expect(shows("Favorites") && shows("Chapter 3") && !shows("Send scene names"), "the menu opens on the chapters"); key('Q'); break;
+        case 1: expect(shows("Favorites") && shows("Chapter 3") && !shows("Send scene names") && shows("Update scene names"), "the menu opens on the chapters"); key('Q'); break;
         case 2: expect(shows("No favorite moments yet"), "the favorites are empty"); shot("favorites-empty"); key('E'); break;
         case 3: key(VK_RETURN); break;
         case 4: expect(shows("Safe Word"), "the mission is in the list"); key(VK_RETURN); break;
@@ -113,7 +114,7 @@ static void step(int n) {
         case 9: expect(shows("2. Test NAMe, F5?") && file("names.txt").find(" 0 Test NAMe, F5?") != std::string::npos, "Enter saves the name"); shot("parts"); key('R'); break;
         case 10: type("xx"); key(VK_ESCAPE); break;
         case 11: expect(shows("2. Test NAMe, F5?"), "Esc keeps the old name"); key(VK_BACK); key(VK_BACK); break;
-        case 12: expect(shows("Send scene names") && shows("1 new"), "the names can be sent"); shot("chapters"); key(VK_UP); key(VK_RETURN); break;
+        case 12: expect(shows("Send scene names") && shows("1 new"), "the names can be sent"); shot("chapters"); key(VK_UP); key(VK_UP); key(VK_RETURN); break;
         case 13:
             names = file("send-names.url");
             expect(names.find("issues/new?template=scene-names.yml&version=") != std::string::npos && names.find("&title=%5BScene+names%5D+1+name&names=") != std::string::npos &&
@@ -150,7 +151,40 @@ static void step(int n) {
         case 40: press("Open the Mission & Moments Replay menu"); break;
         case 41: open(0), g_pad = 0x2000; break;  // B closes VISE Menu and is still down
         case 43: g_pad = 0; break;
-        case 46: expect(shows("Chapter 3") || shows("Safe Word"), "the page opens our menu, and the B that closed VISE Menu does not close it"); puts("fake game: passed"); fflush(stdout); ExitProcess(0);
+        case 46: expect(shows("Chapter 3") || shows("Safe Word"), "the page opens our menu, and the B that closed VISE Menu does not close it"); key(VK_BACK); break;
+        case 47: key(VK_F5); break;
+        case 48: key(VK_UP), key(VK_RETURN); break;  // "Update scene names", without a connection
+        case 49: expect(shows("did not work") && shows("did not come") && file("game\\shared-names.txt").empty(), "no connection: a message, and no file"); online("FC5335B8 907EB0FA First_name\nFC5335B8 CEEF416B From_all_players\n"), key(VK_RETURN); break;
+        case 50:
+            expect(shows("1 of your names is different in the new list") && shows("Test NAMe, F5?") && shows("From all players") && file("game\\shared-names.txt").empty(), "another name for a named part: the player chooses first");
+            shot("clash");
+            break;
+        case 51: key(VK_BACK); break;
+        case 52: expect(shows("not changed") && file("game\\shared-names.txt").empty(), "Back changes nothing"); key(VK_RETURN); break;
+        case 53: key(VK_RETURN); break;  // keep my names
+        case 54:
+            expect(shows("1 new scene name") && file("names.txt").find("Test NAMe, F5?") != std::string::npos && file("game\\shared-names.txt").find("First_name\n") != std::string::npos, "keep: the own name stays, the other one is new");
+            online("<!DOCTYPE html>\n<html>\n"), key(VK_RETURN);
+            break;
+        case 55: expect(shows("did not work") && file("game\\shared-names.txt").find("First_name\n") != std::string::npos, "a wrong page does not replace the list"); online("FC5335B8 907EB0FA Better_name\nFC5335B8 CEEF416B From_all_players\n"), key(VK_RETURN); break;
+        case 56: key(VK_DOWN), key(VK_DOWN), key(VK_RETURN); break;  // only parts without a name
+        case 57: expect(shows("up to date") && file("game\\shared-names.txt").find("First_name\n") != std::string::npos && file("game\\shared-names.txt").find("Better") == std::string::npos, "only parts without a name: a name that is there does not change"); key(VK_RETURN); break;
+        case 58: key(VK_DOWN), key(VK_RETURN); break;  // use all
+        case 59:
+            expect(shows("2 new scene names") && !shows("Send scene names") && file("names.txt").empty() && file("names-old.txt") == "FC5335B8 CEEF416B Test_NAMe,_F5?\n", "all: the own name is replaced, and names-old.txt has it");
+            key(VK_RETURN);
+            break;
+        case 60: expect(shows("up to date"), "the same list again, with no question"); shot("update"), key(VK_DOWN), key(VK_RETURN); break;
+        case 61: key(VK_RETURN); break;
+        case 62: expect(shows("3. Better name") && shows("2. From all players"), "the parts have the new names"); for (int i = 0; i < 2; i++) key(VK_DOWN); key('R'); break;
+        case 63: type("Mine"), key(VK_RETURN); break;
+        case 64: expect(shows("2. Mine"), "a new own name wins again"); open(1); break;
+        case 71: press("Update scene names"); break;
+        case 73: expect(row("Mission & Moments Replay").find("Your own names stay") != std::string::npos && file("names.txt").find("Mine") != std::string::npos, "the VISE page updates too, and keeps the own names"); open(0); break;
+        case 76: online("FC5335B8 907EB0FA Better_name\n"), key(VK_F5); break;
+        case 77: key(VK_UP), key(VK_RETURN); break;
+        case 78: expect(shows("Mine") && shows("Get in the Truck"), "another name than the one in stages.txt: the player chooses too"); key(VK_DOWN), key(VK_RETURN); break;
+        case 79: expect(file("names.txt").empty() && file("names-old.txt").find("CEEF416B Mine\n") != std::string::npos && shows("1 new scene name"), "and the name of the mod is back"); puts("fake game: passed"); fflush(stdout); ExitProcess(0);
     }
 }
 

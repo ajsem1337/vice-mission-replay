@@ -2,18 +2,21 @@
 #
 # starts.txt: where each mission starts. rules.txt: the character, the partner and the hours that a mission needs.
 # flow.txt: what the steps of the story change. details.txt and the folder tiles: the recap text and picture of each mission.
+# shared-names.txt: the newest good names for mission parts, from all players. This file comes from GitHub, not from the game.
 # It only reads the game. It reads the files with vicerpf (MIT, https://github.com/0x000NULL/vicerpf). If vicerpf.exe
-# is not next to this script, it asks you first, then downloads version 0.3.3 from GitHub and compares the checksum.
+# is not next to this script, it downloads version 0.3.3 from GitHub and compares the checksum. It asks you before any download.
 #
 #   -Game     the game folder, the one with the folder "pack" in it
 #   -Out      where the lists go (default: the folder "game" of the mod). Delete that folder to undo all of it
 #   -Vicerpf  your own vicerpf.exe
 #   -NoRecap  without the recap texts and pictures
-param([string]$Game, [string]$Out = (Join-Path (Split-Path $PSScriptRoot) 'game'), [string]$Vicerpf, [switch]$NoRecap)
+#   -NoNames  without the newest scene names
+param([string]$Game, [string]$Out = (Join-Path (Split-Path $PSScriptRoot) 'game'), [string]$Vicerpf, [switch]$NoRecap, [switch]$NoNames)
 $ErrorActionPreference = 'Stop'
 
 $url = 'https://github.com/0x000NULL/vicerpf/releases/download/v0.3.3/vicerpf-v0.3.3-windows-x64.zip'
 $sha = '9f45bf89c67b7e8d370206e7bca651cadc61b36d3e64b4a6303fb7360f083877'
+$namesUrl = 'https://raw.githubusercontent.com/bwcon/vice-mission-replay/main/tools/stages/player_names.txt'
 $startsIn = 'pack\story000\story000_script.rpf'
 $startsEntry = 'levels/americas/script/scriptdatb_final.rpf/2df2f9204443fc32.zdatb'
 $rulesIn = 'pack\story000\story000.rpf'
@@ -106,13 +109,24 @@ function Find-Game {
     $pick.SelectedPath
 }
 
+# One question for all downloads. Sets $script:getNames.
 function Find-Vicerpf {
-    if ($Vicerpf) { return $Vicerpf }
-    $here = Join-Path $PSScriptRoot 'vicerpf.exe'
-    if (Test-Path -LiteralPath $here) { return $here }
-    Write-Host 'This needs vicerpf 0.3.3, a free tool that reads the game files (5 MB, from GitHub).'
-    Write-Host "  $url"
-    if ((Read-Host 'Download it now? Type Y and press Enter') -notmatch '^[Yy]') { throw 'Not downloaded. Nothing was changed.' }
+    $mine = if ($Vicerpf) { $Vicerpf } else { Join-Path $PSScriptRoot 'vicerpf.exe' }
+    $have = $Vicerpf -or (Test-Path -LiteralPath $mine)
+    $script:getNames = $false
+    if ($have -and $NoNames) { return $mine }
+    if (-not $have) {
+        Write-Host 'This needs vicerpf 0.3.3, a free tool that reads the game files (5 MB, from GitHub).'
+        Write-Host "  $url"
+    }
+    if (-not $NoNames) {
+        Write-Host 'It can also get the newest names for mission parts (a small text file, from GitHub).'
+        Write-Host "  $namesUrl"
+    }
+    $yes = (Read-Host 'Download now? Type Y and press Enter') -match '^[Yy]'
+    $script:getNames = $yes -and -not $NoNames
+    if ($have) { return $mine }
+    if (-not $yes) { throw 'Not downloaded. Nothing was changed.' }
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $zip = Join-Path $work 'vicerpf.zip'
     $ProgressPreference = 'SilentlyContinue'
@@ -120,6 +134,33 @@ function Find-Vicerpf {
     if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw 'The download does not have the right checksum. It was not used.' }
     Expand-Archive $zip (Join-Path $work 'vicerpf')
     (Get-ChildItem (Join-Path $work 'vicerpf') -Recurse -Filter vicerpf.exe | Select-Object -First 1).FullName
+}
+
+# The good names from all players. The mod checks each line again, the same way. "Update scene names" in the menu gets the same file.
+function Save-Names {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $ProgressPreference = 'SilentlyContinue'
+    $file = Join-Path $work 'names.txt'
+    Invoke-WebRequest $namesUrl -OutFile $file -UseBasicParsing -TimeoutSec 15
+    if ((Get-Item $file).Length -gt 1MB) { throw 'the file is too big' }
+    $text = [IO.File]::ReadAllText($file)
+    $lines = @($text -split "`r?`n" | Where-Object { $_ -cmatch '^[0-9A-F]{8} [0-9A-F]{8} \S+$' })
+    if (-not $lines.Count -or -not $text.EndsWith("`n")) { throw 'this is not the list of names' }
+    [IO.File]::WriteAllText((Join-Path $Out 'shared-names.txt'), ($lines -join "`n") + "`n")
+    Write-Host "Scene names: $($lines.Count) names from players" -ForegroundColor Green
+    # The names that you typed in the game (names.txt: SCRIPT STAGE SENT NAME). This script never changes them.
+    $mine = Join-Path (Split-Path $PSScriptRoot) 'names.txt'
+    if (-not (Test-Path -LiteralPath $mine)) { return }
+    $new = @{}
+    foreach ($l in $lines) { $f = $l -split ' ', 3; $new["$($f[0]) $($f[1])"] = $f[2] -replace '_', ' ' }
+    $other = @(foreach ($l in [IO.File]::ReadAllLines($mine)) {
+        $f = $l -split ' ', 4
+        if ($f.Count -eq 4 -and $new.ContainsKey("$($f[0]) $($f[1])") -and $new["$($f[0]) $($f[1])"] -cne $f[3]) { $f[3] }
+    })
+    if ($other.Count) {
+        Write-Host "The new list has another name for $($other.Count) of your own: $($other -join ', '). Yours stay." -ForegroundColor Yellow
+        Write-Host 'To use the new ones, choose "Update scene names" in the F5 menu. It shows both names and asks you first.'
+    }
 }
 
 function Get-Field($item, [string]$tag) {
@@ -253,6 +294,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $Out 'rules.txt'), ($rules -join "`n") + "`n")
     [IO.File]::WriteAllText((Join-Path $Out 'flow.txt'), ($flow -join "`n") + "`n")
     Write-Host "Done: $(@($starts).Count) start places, $(@($rules).Count) start rules and $($flow.Count) story steps in $Out" -ForegroundColor Green
+    if ($getNames) {
+        try { Save-Names } catch { Write-Host "The scene names were not updated: $($_.Exception.Message). The mod works without them." -ForegroundColor Yellow }
+    }
     if (-not $NoRecap) {
         Write-Host 'Now the recap texts and pictures. This can take a few minutes. You can close this window, the mod works without them.'
         try { Save-Recap $tool $game } catch { Write-Host "No recap: $($_.Exception.Message). The mod works without it." -ForegroundColor Yellow }
