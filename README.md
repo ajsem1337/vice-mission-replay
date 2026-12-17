@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/github/downloads/bwcon/vice-mission-replay/total?color=aa5dd4)](https://github.com/bwcon/vice-mission-replay/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-30363d)](LICENSE)
 
-**Play your finished story missions again in Vodka, from the beginning or from your favorite part.** The story mode has no replay menu. This mod adds one.
+**Play your finished story missions again, from the beginning or from your favorite part.** The story mode has no replay menu. This mod adds one.
 
 **[⬇ Download](https://github.com/bwcon/vice-mission-replay/releases)** · **[▶ Watch the videos](https://bwcon.github.io/vice-mission-replay/)** · press **F5** (or **LB + left stick click**) in the game
 
@@ -50,7 +50,10 @@ The recap picture and text are blurred here. In the game you see them. They come
 
 ## What you need
 
-- Game build **1.0.2.1** in [Vodka](https://github.com/skuza-oss/vodka). Keep the folder name that the installer makes (`Vodka`). With another name, the mod cannot find your saves.
+- Game build **1.0.2.1** and your game runner, the program that runs Vice City on your PC. Keep the folder name that its installer makes.
+
+  > [!WARNING]
+  > The save backup of this version knows only the runners that it was tested with. With a newer or renamed runner, it can fail, or it can copy old saves of a runner that you used before. Make your own copy of [your saves](#your-saves) first, and look at the copy in `mods\MissionReplay\backups`.
 - [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.9.0 or later.
 - The story mode, and a manual save.
 
@@ -59,7 +62,7 @@ The recap picture and text are blurred here. In the game you see them. They come
 1. **Close the game.**
 2. **Install [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest)** 0.9.0 or later: open its zip and double-click `install.bat`. It finds your `mods` folder.
 3. **Download** the zip from [Releases](https://github.com/bwcon/vice-mission-replay/releases) and open it.
-4. **Copy** `MissionReplay.asi` and the folder `MissionReplay` into your `mods` folder. To find it, paste this in the address bar of File Explorer: `%LOCALAPPDATA%\Vodka\mods`
+4. **Copy** `MissionReplay.asi` and the folder `MissionReplay` into your `mods` folder. It is the folder `mods` of your game runner, the one that has `ViceHook.dll`.
 
    ```
    mods
@@ -131,16 +134,14 @@ During a replay, you see REPLAY MODE on the screen. Press F5 in the mission to g
 
 **Where your saves are**
 
-| You play with | Folder |
-|---|---|
-| Vodka | `%APPDATA%\app.skuza.vodka\data\7952987A\saves` |
+Your saves are in a folder that ends with `data\7952987A\saves`. To find it, paste `%APPDATA%` in the address bar of File Explorer and search for `7952987A`. If nothing appears, do the same with `%LOCALAPPDATA%`. If you find more than one, use the one with the newest files.
 
 **Put a backup back**
 
 1. Close the game.
 2. Make a copy of your saves folder, to be safe.
 3. Delete what is in your saves folder.
-4. Open `mods\MissionReplay\backups`, then the date that you want, then `Vodka`, then `saves`. Copy everything from there into your saves folder.
+4. Open `mods\MissionReplay\backups`, then the date that you want, then the folder in it, then `saves`. Copy everything from there into your saves folder.
 
 ## Controls
 
@@ -244,7 +245,7 @@ This mod stands on the work of others:
 - **[letilav0](https://github.com/letilav0)** made [VISE](https://github.com/letilav0/VISE), with the first description of mission parts, and the menu that can show our page.
 - **[ragetools](https://github.com/ragetools)** made [OpenRage](https://github.com/ragetools/openrage) and [vi-natives](https://github.com/ragetools/vi-natives). Their tools and notes made the list of parts possible.
 - **[PhialsBasement](https://github.com/PhialsBasement)** showed how to start a mission again without a story jump, in [gta6-mission-replay](https://github.com/PhialsBasement/gta6-mission-replay) for the PS5.
-- **The team of [Vodka](https://github.com/skuza-oss/vodka)** makes the game run on PC.
+- **Everybody who works on the game runners** makes it possible to play on PC.
 
 [THIRD_PARTY.md](THIRD_PARTY.md) lists what comes from each project, with the licenses.
 
