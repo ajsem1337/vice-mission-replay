@@ -8,6 +8,7 @@ Players: read the [README](../README.md).
 |---|---|
 | `tools/mission-replay/MissionReplay.cpp` | The plugin |
 | `tools/mission-replay/player_lists.h` | Favorites, scene names, and the address of the form |
+| `tools/mission-replay/saves_folder.h` | Finds the saves folder of the running game |
 | `tools/mission-replay/net_read.h` | Reads the list of good names from GitHub |
 | `tools/mission-replay/replay_car.inc` | Brings the current car of the player |
 | `tools/mission-replay/replay_partner.inc` | Asks the game to bring the partner |
@@ -22,11 +23,12 @@ Players: read the [README](../README.md).
 | `tools/lists` | The script that makes the start places, the start rules, the story steps and the recaps on the player's computer |
 | `tools/package.ps1` | Makes the release zip |
 | `tools/backup-saves.ps1`, `tools/restore-saves.ps1` | Copy the saves and put a copy back, for tests |
+| `tools/test-saves.ps1` | The check of these two scripts, in a test folder |
 
 ## Build and release
 
 1. Install the Visual Studio 2022 Build Tools.
-2. Run `tools\mission-replay\build.cmd`. It builds the self-test, runs it, and builds `tools\mission-replay\build\MissionReplay.asi`.
+2. Run `tools\mission-replay\build.cmd`. It builds the self-test, runs it and the test of the save scripts, and builds `tools\mission-replay\build\MissionReplay.asi`.
 3. Run `tools\package.ps1 -Version 0.14.0`, with your version. The zip is in `dist`.
 
 The version is in `kVersion` in `MissionReplay.cpp`.
@@ -58,6 +60,16 @@ What the steps of the story change, and what the plugin does after a jump:
 The plugin remembers the finished missions of all saves in `finished.txt`. So a player who starts from an early save can replay every mission that they finished in a later save.
 
 To see what stays after a jump, put a file `content.txt` in `mods\MissionReplay`, with lines of `PACK ITEM` for parts of the game world, `condition NAME` for story flags and `place NUMBER` for places. The plugin then writes the changes to `content.log`: before the replay, when the story is calm, and after a load.
+
+## How the plugin finds the saves
+
+Runners store the saves in `DATA\7952987A\saves`, but each runner has its own data folder. Runners change their names, and old folders stay on the PC. So the plugin does not trust a name or a place (`saves_folder.h`):
+
+1. It lists the folders that can be right: beside the program, in folders that the environment variables of the game name, and in each folder of `%APPDATA%` and `%LOCALAPPDATA%`. The setting `saves` replaces this list.
+2. It takes the folder in which a save slot (`SARC...`) was written after the game started. Only the running game does that. The player profile does not count.
+3. With none or more than one, no replay starts.
+
+After the first find, the folder stays the same until the game closes. During an open replay, `MissionReplay.ini` keeps it (`folder`), so that the next start can give the autosave its old date. The plugin does not use that entry as proof.
 
 ## How the parts work
 

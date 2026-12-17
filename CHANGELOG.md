@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.0
+
+- The save backup works with any game runner. The mod does not look at the name of the runner any more. It takes the saves folder that got a save since you started the game.
+- The mod never copies old saves of another runner. If it is not certain which folder is yours, it starts no replay and tells you what to do.
+- New: save by hand (or wait for an autosave) after each start of the game, before your first replay.
+- New setting `saves` for the path of your saves folder, if the mod cannot find it.
+- Each backup has a file `from.txt` with the path of the folder that it came from. Old backups stay as they are, and you can still put them back.
+- `Get lists.cmd` finds the game folder of more runners by itself.
+- Before you update, load your manual save and wait for "The autosave is your real story again".
+
 ## 1.5.0
 
 - "Update scene names", below "Send scene names": gets the newest names for mission parts, without a new version of the mod. If the list has another name for a part that you named, you see both names and choose: keep yours, use the new ones, or only name the parts that have no name.

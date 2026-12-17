@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -74,10 +75,10 @@ static void type(const char* text) {
         key(k & 0xFF, (k & 0x100) != 0);
     }
 }
-static bool shows(const std::string& text) {
-    for (const std::string& t : g_last)
-        if (t.find(text) != std::string::npos) return true;
-    return false;
+static bool shows(const std::string& text) {  // also over the end of a line: the width of a line depends on the window in front
+    std::string all;
+    for (const std::string& t : g_last) all += t + ' ';
+    return all.find(text) != std::string::npos;
 }
 static std::string file(const char* name) {
     std::ifstream f(g_dir + "\\MissionReplay\\" + name);
@@ -96,7 +97,43 @@ static void open(int o) { reinterpret_cast<void (*)(int32_t)>(GetProcAddress(Get
 static bool press(const char* label, int v = 0) { return reinterpret_cast<int (*)(const char*, int)>(GetProcAddress(GetModuleHandleA("vise-menu.asi"), "testPress"))(label, v) != 0; }
 static std::string row(const char* label, int i = 0) { return reinterpret_cast<const char* (*)(const char*, int)>(GetProcAddress(GetModuleHandleA("vise-menu.asi"), "testText"))(label, i); }
 static void online(const char* text) { std::ofstream(g_dir + "\\MissionReplay\\test-online.txt", std::ios::binary) << text; }  // in place of the internet
+static void toStart() { for (int i = 0; i < 4; i++) key(VK_RETURN); }  // chapter, mission, part, start
+static void setting(const char* name, const char* value) { WritePrivateProfileStringA("MissionReplay", name, value, (g_dir + "\\MissionReplay\\MissionReplay.ini").c_str()); }
 static void shot(const char* name) { g_shot = fopen((g_dir + "\\" + name + ".txt").c_str(), "w"); }
+
+// Saves of runners, all below build\fake. A save of "an hour ago" is from before this session.
+namespace fs = std::filesystem;
+static fs::path saves(const char* runner) { return fs::path(g_dir) / "local" / runner / "data\\7952987A\\saves"; }
+static void save(const char* runner, const char* slot, const char* text, bool old = false) {
+    const fs::path f = saves(runner) / "1" / slot / "v1" / "0";
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << text;
+    if (old) fs::last_write_time(f, fs::file_time_type::clock::now() - std::chrono::hours(1));
+}
+static std::vector<fs::path> backups() {  // the folders in backups\<time>
+    std::vector<fs::path> out;
+    std::error_code e;
+    for (const auto& t : fs::directory_iterator(fs::path(g_dir) / "MissionReplay\\backups", e))
+        for (const auto& r : fs::directory_iterator(t)) out.push_back(r);
+    return out;
+}
+
+// A story that the plugin can read (flow_read.h): one active step and one finished step. It is there from step 80.
+static bool g_story;
+static std::string runnerLine() {
+    static uint64_t rec[16], prog[8], lists[2][12], dicts[2][4], state[8], runner[8];
+    rec[0x50 / 8] = reinterpret_cast<uint64_t>(prog), prog[0x30 / 8] = reinterpret_cast<uint64_t>(rec);
+    reinterpret_cast<uint32_t*>(rec)[0x34 / 4] = 0x8000004A;
+    for (int i = 0; i < 2; i++) {
+        lists[i][2] = 16, reinterpret_cast<uint32_t*>(lists[i])[(0x28 + 8) / 4] = 0x11 + i;
+        dicts[i][0] = reinterpret_cast<uint64_t>(rec), dicts[i][2] = reinterpret_cast<uint64_t>(lists[i]), dicts[i][3] = 1;
+        state[3 + i] = reinterpret_cast<uint64_t>(dicts[i]);
+    }
+    runner[1] = reinterpret_cast<uint64_t>(state), runner[4] = 1;
+    char b[64];
+    snprintf(b, sizeof(b), "runner 0x%llX  state\n", static_cast<unsigned long long>(reinterpret_cast<uint64_t>(runner)));
+    return b;
+}
 
 // One step every 200 ms. Only Safe Word is finished.
 static void step(int n) {
@@ -184,7 +221,23 @@ static void step(int n) {
         case 76: online("FC5335B8 907EB0FA Better_name\n"), key(VK_F5); break;
         case 77: key(VK_UP), key(VK_RETURN); break;
         case 78: expect(shows("Mine") && shows("Get in the Truck"), "another name than the one in stages.txt: the player chooses too"); key(VK_DOWN), key(VK_RETURN); break;
-        case 79: expect(file("names.txt").empty() && file("names-old.txt").find("CEEF416B Mine\n") != std::string::npos && shows("1 new scene name"), "and the name of the mod is back"); puts("fake game: passed"); fflush(stdout); ExitProcess(0);
+        case 79: expect(file("names.txt").empty() && file("names-old.txt").find("CEEF416B Mine\n") != std::string::npos && shows("1 new scene name"), "and the name of the mod is back"); key(VK_F5); break;
+        // The saves. No step uses the real saves of this PC: main() moves APPDATA and LOCALAPPDATA to build\fake.
+        case 80: g_story = true, save("CNF-Larp-Community", "SARC0001", "old runner", true), save("NewRunner", "SARC0001", "before", true), key(VK_F5); break;
+        case 81: toStart(); break;
+        case 83: expect(shows("Save the game by hand") && backups().empty(), "no save from this session: no backup of an old runner, and no replay"); break;
+        case 84: setting("saves", "D:\\nothing\\saves"), key(VK_F5); break;
+        case 85: toStart(); break;
+        case 87: expect(shows("is not a saves folder") && backups().empty(), "a wrong path in the settings: no replay"); setting("saves", saves("CNF-Larp-Community").string().c_str()), key(VK_F5); break;
+        case 88: toStart(); break;
+        case 90: expect(g_last.size() && backups().empty() && shows("Save the game by hand"), "the folder of another runner in the settings: no replay"); setting("saves", nullptr), save("NewRunner", "SARC0002", "real"), key(VK_F5); break;
+        case 91: toStart(); break;
+        case 93: {
+            const auto b = backups();
+            expect(b.size() == 1 && b[0].filename() == "NewRunner" && fs::exists(b[0] / "saves\\1\\SARC0002\\v1\\0") && fs::exists(b[0] / "saves\\1\\SARC0001\\v1\\0"), "a runner that the mod does not know: its own saves are in the backup");
+            expect(shows("The jump was refused"), "and then the replay starts");
+            puts("fake game: passed"), fflush(stdout), ExitProcess(0);
+        }
     }
 }
 
@@ -208,7 +261,10 @@ API uint64_t* nativeCall() {
     if (g_id == 0x9410969FAAADA3CB) g_ret[0] = 7;
     return g_ret;
 }
-API int flowRun(const char*, char* out, int size) { return size ? out[0] = 0 : 0; }
+API int flowRun(const char* line, char* out, int size) {
+    const bool list = g_story && !strncmp(line, "active", 6);
+    return snprintf(out, size, "%s", list ? runnerLine().c_str() : ""), list;
+}
 API void keyboardHandlerRegister(KeyHandler h) { g_keys = h; }
 API void keyboardHandlerUnregister(KeyHandler) {}
 API void showNotification(const char*) {}
@@ -227,6 +283,9 @@ int main() {  // run in build\fake
     char here[MAX_PATH];
     GetCurrentDirectoryA(MAX_PATH, here);
     const std::string base = here;
+    SetEnvironmentVariableA("LOCALAPPDATA", (base + "\\local").c_str());
+    SetEnvironmentVariableA("APPDATA", (base + "\\roaming").c_str());
+    SetEnvironmentVariableA("LARP_DATA_DIR", nullptr);
     HMODULE vh = LoadLibraryA((base + "\\ViceHook.dll").c_str());
     assert(vh && LoadLibraryA((base + "\\vise-menu.asi").c_str()) && LoadLibraryA((base + "\\MissionReplay.asi").c_str()));
     reinterpret_cast<void (*)(const char*)>(GetProcAddress(vh, "runMain"))(here);

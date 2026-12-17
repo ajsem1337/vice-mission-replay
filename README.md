@@ -52,8 +52,8 @@ The recap picture and text are blurred here. In the game you see them. They come
 
 - Game build **1.0.2.1** and your game runner, the program that runs Vice City on your PC. Keep the folder name that its installer makes.
 
-  > [!WARNING]
-  > The save backup of this version knows only the runners that it was tested with. With a newer or renamed runner, it can fail, or it can copy old saves of a runner that you used before. Make your own copy of [your saves](#your-saves) first, and look at the copy in `mods\MissionReplay\backups`.
+  > [!IMPORTANT]
+  > Save by hand each time that you start the game, before your first replay. That save shows the mod which saves folder your game uses. Without it, the mod cannot be certain, so it starts no replay. The name of your runner does not matter. Saves of other runners on your PC stay out of the backup.
 - [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.9.0 or later.
 - The story mode, and a manual save.
 
@@ -121,7 +121,8 @@ During a replay, you see REPLAY MODE on the screen. Press F5 in the mission to g
 
 **What the mod does**
 
-- It copies your saves to `mods\MissionReplay\backups` before each replay. It never deletes a copy. One copy has about 8 MB, so delete old ones if you need the space.
+- It looks for the saves folder that got a save since you started the game, by hand or as an autosave. If it finds none, or more than one, it starts no replay and tells you what to do.
+- It copies that folder to `mods\MissionReplay\backups` before each replay. It never deletes a copy. One copy has about 8 MB, so delete old ones if you need the space.
 - It never writes to your manual saves.
 - The game makes autosaves during a replay. The mod gives them the date October 29, 2002, so that the game does not open one at its next start.
 - After you load your manual save, it asks the game for a new autosave of your real story.
@@ -134,14 +135,27 @@ During a replay, you see REPLAY MODE on the screen. Press F5 in the mission to g
 
 **Where your saves are**
 
-Your saves are in a folder that ends with `data\7952987A\saves`. To find it, paste `%APPDATA%` in the address bar of File Explorer and search for `7952987A`. If nothing appears, do the same with `%LOCALAPPDATA%`. If you find more than one, use the one with the newest files.
+Your saves are in a folder that ends with `data\7952987A\saves`. To find it, paste `%APPDATA%` in the address bar of File Explorer and search for `7952987A`. If nothing appears, do the same with `%LOCALAPPDATA%`. If you find more than one, use the one with the newest files. In a backup from version 1.6.0 or later, the file `from.txt` has the path of the folder that it came from.
+
+**The mod does not find your saves**
+
+1. Save by hand in a new slot, and start the replay again.
+2. If the message comes back, find your saves folder as described above.
+3. Open `mods\MissionReplay\MissionReplay.ini` in Notepad. If the file does not exist, make it.
+4. Write the path under `[MissionReplay]`, for example:
+
+   ```ini
+   [MissionReplay]
+   saves=D:\My runner\data\7952987A\saves
+   ```
+5. Start the replay again. The folder must have a save from this game session here too.
 
 **Put a backup back**
 
 1. Close the game.
 2. Make a copy of your saves folder, to be safe.
 3. Delete what is in your saves folder.
-4. Open `mods\MissionReplay\backups`, then the date that you want, then the folder in it, then `saves`. Copy everything from there into your saves folder.
+4. Open `mods\MissionReplay\backups`, then the date that you want, then the folder in it (it has the name of your runner's folder), then `saves`. Copy everything from there into your saves folder.
 
 ## Controls
 
@@ -181,6 +195,8 @@ If a part that you named has another name in the new list or in the mod, you see
 |---|---|
 | "The mission data is missing" | Close the game and run `Get lists.cmd`, steps 5 and 6 of the installation. |
 | "The list of scene names did not come" | Check your internet connection and try again. The menu works without it. |
+| "Nothing was started. Save the game by hand" | Save in a new slot and try again. If it comes back, see [Your saves](#your-saves). |
+| "More than one saves folder is in use" | Write the path of yours in the settings, see [Your saves](#your-saves). |
 | "The jump got stuck" | Load your manual save and start the replay again. |
 | You are at the mission start, not at the part | This is normal. Start the mission, then it jumps. |
 | Your partner does not come | Choose "Meet Up" yourself. |
@@ -211,6 +227,7 @@ The file is `mods\MissionReplay\MissionReplay.ini`. Close the game, and write th
 |---|---|---|
 | `pad` | The controller buttons for the menu, for example `pad=RB+View`. The names are LB, RB, LS, RS, View, Menu, A, B, X, Y, Up, Down, Left and Right. `none`: no buttons. | `LB+LS` |
 | `car` | `0`: the mod does not bring your car. | `1` |
+| `saves` | Your saves folder, only if the mod cannot find it. See [Your saves](#your-saves). | empty |
 | `corner` | The corner of the REPLAY MODE text. You can also change it in the menu, with "Replay text". | `top right` |
 
 </details>

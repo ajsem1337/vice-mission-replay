@@ -91,11 +91,18 @@ public static class MissionLists {
 
 function Find-Game {
     if ($Game) { return $Game }
-    # Vodka keeps the game folder in its settings.
-    $config = Join-Path $env:APPDATA 'app.skuza.vodka\launcher-config.json'
-    if (Test-Path $config) {
-        foreach ($m in [regex]::Matches((Get-Content $config -Raw), '"((?:[A-Za-z]:|\\\\\\\\)[^"]*)"')) {
-            $folder = $m.Groups[1].Value -replace '\\\\', '\'
+    # Runners keep the game folder in a file: "game-dir.txt" has only the path, "launcher-config.json" has it in quotes. First
+    # the runner that has this mod (RUNNER\mods\MissionReplay\tools), then the others, the newest file first.
+    $runner = Split-Path (Split-Path (Split-Path $PSScriptRoot))
+    $files = @(if ($runner) { Join-Path $runner 'game-dir.txt' })
+    $files += @(Get-ChildItem $env:APPDATA, $env:LOCALAPPDATA -Directory -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { (Join-Path $_.FullName 'launcher-config.json'), (Join-Path $_.FullName 'game-dir.txt') } |
+        Where-Object { Test-Path -LiteralPath $_ } | Sort-Object { (Get-Item -LiteralPath $_).LastWriteTime } -Descending)
+    foreach ($file in $files) {
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        $text = [IO.File]::ReadAllText($file)
+        $paths = if ($file -like '*.txt') { ($text -split "`r?`n")[0].Trim() } else { [regex]::Matches($text, '"((?:[A-Za-z]:|\\\\\\\\)[^"]*)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' } }
+        foreach ($folder in $paths) {
             while ($folder) {
                 foreach ($f in $folder, (Join-Path $folder 'game')) { if (Test-Path -LiteralPath (Join-Path $f $startsIn)) { return $f } }
                 $folder = Split-Path $folder

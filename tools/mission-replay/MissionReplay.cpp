@@ -36,6 +36,7 @@
 #include "flow_rules.h"
 #include "net_read.h"
 #include "player_lists.h"
+#include "saves_folder.h"
 #include "more_ids.h"
 #include "third_party/storylist.h"  // MIT, (c) 2026 Ethan Aldrich: node -> title, kind, chapter
 
@@ -619,6 +620,42 @@ int main(int argc, char** argv) {
     assert(!parseStages("", stages) && !parseStages("7937EE84 15904341D72D8A53 71 0 1=a 2=b", stages) && !parseStages("7937EE84 15904341D72D8A53 70 0 1=a", stages));
     assert((wrapText("one two  three", 7) == std::vector<std::string>{"one two", "three"}));
     assert((wrapText("averylongword x", 5) == std::vector<std::string>{"averylongword", "x"}) && wrapText("", 5).empty());
+    {  // the saves folder of the running game, in a test folder
+        namespace fs = std::filesystem;
+        const fs::path top = fs::temp_directory_path() / ("mr-saves-" + std::to_string(GetCurrentProcessId())), roaming = top / L"roaming", local = top / L"local";
+        const auto start = fs::file_time_type::clock::now() - std::chrono::minutes(5);
+        auto save = [&](const fs::path& data, const char* slot, int minutes) {  // before (-) or after the start of the game
+            const fs::path f = data / "7952987A" / "saves" / "1" / slot / "v1" / "0";
+            fs::create_directories(f.parent_path());
+            std::ofstream(f) << "save";
+            fs::last_write_time(f, start + std::chrono::minutes(minutes));
+            return fs::canonical(data / "7952987A" / "saves");
+        };
+        auto find = [&](const fs::path& program, const std::vector<std::wstring>& variables = {}) { return writtenSince(savesPlaces(program, variables, {roaming, local}), start); };
+        using Paths = std::vector<fs::path>;
+        fs::create_directories(roaming);
+        const fs::path old = save(local / "CNF-Larp-Community" / "data", "SARC0015", -60);
+        assert(find(top / "any.exe").empty());                                             // only an old folder: not certain
+        const fs::path known = save(roaming / "app.skuza.vodka" / "data", "SARC0001", -60);
+        save(roaming / "app.skuza.vodka" / "data", "Player", 1);
+        assert(find(top / "any.exe").empty());                                             // the profile is no proof
+        save(roaming / "app.skuza.vodka" / "data", "SARC0002", 1);
+        assert(find(top / "vodka.exe") == Paths{known});                                   // a known runner, beside the old one
+        assert(newestSave(known, L"SARC0015") == fs::file_time_type::min() && newestSave(old, L"SARC0015") == start - std::chrono::minutes(60));
+        fs::remove_all(roaming / "app.skuza.vodka");
+        const fs::path beside = save(top / "portable" / "data", "SARC0015", 1);            // runners that nobody knows
+        assert(find(top / "portable" / "new.exe") == Paths{beside} && find(top / "portable" / "bin" / "new.exe") == Paths{beside});
+        assert(find(top / "x" / "y" / "new.exe", {L"x;y", L"", (top / "portable" / "data").wstring()}) == Paths{beside});
+        assert(find(top / "x" / "y" / "new.exe", {(top / "portable").wstring()}) == Paths{beside} && find(top / "x" / "y" / "new.exe").empty());
+        const fs::path renamed = save(local / "Renamed" / "data", "SARC0003", 1);
+        assert(find(top / "x" / "y" / "new.exe") == Paths{renamed});
+        assert(find(top / "portable" / "new.exe").size() == 2);                            // two in use: not certain
+        assert(runnerName(renamed) == L"Renamed" && runnerName(L"D:\\data\\7952987A\\saves") == L"Game" && runnerName(L"D:\\My saves\\7952987A\\saves") == L"My saves");
+        const std::wstring link = L"mklink /J \"" + (local / "Link").wstring() + L"\" \"" + (local / "Renamed").wstring() + L"\" >nul";
+        assert(!_wsystem(link.c_str()) && find(top / "x" / "y" / "new.exe") == Paths{renamed});  // a link is not a second folder
+        fs::remove(local / "Link");
+        fs::remove_all(top);
+    }
     puts("selftest ok");
 }
 #else
@@ -848,30 +885,70 @@ static bool missionRunning() {  // the game holds the runner (+0x20 = 0) while a
 
 // ---- Save backup ---------------------------------------------------------------------------------
 
-// Copies the runner's saves folder to backups\<time>\<runner>\saves, the layout restore-saves.ps1 reads.
-// ponytail: keeps every backup (about 8 MB each); delete old ones by hand, add a limit if the folder grows too big.
-static bool isVodka() { return g_dir.wstring().find(L"\\Vodka\\") != std::wstring::npos; }
-static fs::path savesFolder() {  // empty when the variable is missing
-    const wchar_t* base = _wgetenv(isVodka() ? L"APPDATA" : L"LOCALAPPDATA");
-    if (!base) return {};
-    return fs::path(base) / (isVodka() ? L"app.skuza.vodka" : L"CNF-Larp-Community") / L"data" / L"7952987A" / L"saves";
-}
-// The newest write in the autosave slot (SARC0015), or the smallest time when there is none.
-static fs::file_time_type autosaveTime() {
-    auto newest = fs::file_time_type::min();
-    std::error_code e;
-    for (fs::recursive_directory_iterator i(savesFolder(), e), end; !e && i != end; i.increment(e)) {
-        std::error_code f;
-        if (i->path().native().find(L"SARC0015") != std::wstring::npos && i->is_regular_file(f))
-            newest = std::max(newest, i->last_write_time(f));
+static std::wstring iniPath() { return (g_dir / L"MissionReplay.ini").wstring(); }
+
+// The saves folder of this game (saves_folder.h), or empty while it is not certain. Then g_savesWhy tells the player what to do.
+// After the first find it stays the same: a running game does not change its folder.
+static fs::path g_saves;
+static std::string g_savesWhy;
+static ULONGLONG g_savesNext;            // when to search all places again
+static fs::file_time_type g_savesSince;  // only a save after this time counts: the start of the game
+static const fs::path& savesFolder() {
+    if (!g_saves.empty()) return g_saves;
+    wchar_t w[1024] = L"";
+    GetPrivateProfileStringW(L"MissionReplay", L"saves", L"", w, 1024, iniPath().c_str());
+    static std::vector<fs::path> places;
+    if (*w) {
+        fs::path own = w;
+        if (!own.has_filename()) own = own.parent_path();
+        std::error_code e;
+        if (_wcsicmp(own.filename().c_str(), L"saves") || !fs::is_directory(own, e)) {
+            g_savesWhy = "nothing was started. The path after \"saves=\" in MissionReplay.ini is not a saves folder. Correct it, then try again";
+            return g_saves;
+        }
+        places = {own}, g_savesNext = 0;
+    } else if (GetTickCount64() >= g_savesNext) {  // the search of all places takes some milliseconds, so not each time
+        g_savesNext = GetTickCount64() + 30000;
+        std::vector<std::wstring> variables;
+        if (wchar_t* all = GetEnvironmentStringsW()) {
+            for (const wchar_t* v = all; *v; v += wcslen(v) + 1)
+                if (const wchar_t* value = wcschr(v + 1, L'=')) variables.push_back(value + 1);
+            FreeEnvironmentStringsW(all);
+        }
+        std::vector<fs::path> roots;
+        for (const wchar_t* name : {L"APPDATA", L"LOCALAPPDATA"})
+            if (const wchar_t* v = _wgetenv(name); v && *v) roots.push_back(v);
+        wchar_t program[1024] = L"";
+        GetModuleFileNameW(nullptr, program, 1024);
+        places = savesPlaces(program, variables, roots);
     }
-    return newest;
+    if (g_savesSince == fs::file_time_type()) {
+        FILETIME t[4] = {};
+        GetProcessTimes(GetCurrentProcess(), &t[0], &t[1], &t[2], &t[3]);
+        g_savesSince = fs::file_time_type(fs::file_time_type::duration(static_cast<int64_t>(t[0].dwHighDateTime) << 32 | t[0].dwLowDateTime));
+    }
+    const auto found = writtenSince(places, g_savesSince);
+    if (found.size() == 1) {
+        g_saves = found[0];
+        logf("saves folder found: %s, 1 of %zu places", fs::path(runnerName(g_saves)).u8string().c_str(), places.size());
+    } else if (found.empty()) {
+        g_savesWhy = "nothing was started. Save the game by hand in a new slot first, then start the replay again. If you see this again, read \"Your saves\" in the README";
+    } else {
+        g_savesWhy = "nothing was started. More than one saves folder is in use. Write the path of yours after \"saves=\" in MissionReplay.ini. See \"Your saves\" in the README";
+    }
+    return g_saves;
+}
+// The newest write in the autosave slot, or the smallest time when there is none.
+static fs::file_time_type autosaveTime(const fs::path& saves = savesFolder()) { return newestSave(saves, L"SARC0015"); }
+// The time that a new autosave must be after. While the folder is not certain, its old autosave is not known, so: now.
+static fs::file_time_type autosaveBase() {
+    return savesFolder().empty() ? fs::file_time_type::clock::now() : std::max(autosaveTime(), fs::file_time_type::min() + fs::file_time_type::duration(1));
 }
 // The game opens the save with the newest time at its start. An autosave of a story jump must not be that save, so it gets
 // the date of the first Vice City. It still loads from the menu. SEEN: the slot time before the replay, and then after each change here.
 static fs::file_time_type g_autosaveSeen;
-static void defuseAutosave() {
-    const auto at = autosaveTime();
+static void defuseAutosave(const fs::path& saves = savesFolder()) {
+    const auto at = autosaveTime(saves);
     if (at <= g_autosaveSeen || fs::file_time_type::clock::now() - at < std::chrono::seconds(5)) return;  // the game can still write
     auto read = [](const fs::path& p) {
         std::string out;
@@ -891,7 +968,7 @@ static void defuseAutosave() {
     fs::path newest;
     int version = -1;
     std::error_code e;
-    for (fs::recursive_directory_iterator i(savesFolder(), e), end; !e && i != end; i.increment(e)) {
+    for (fs::recursive_directory_iterator i(saves, e), end; !e && i != end; i.increment(e)) {
         const std::wstring parent = i->path().parent_path().filename().wstring(), name = i->path().filename().wstring();
         if (parent.rfind(L"SARC0015", 0) != 0 || name.size() < 2 || name[0] != L'v') continue;
         if (int v = _wtoi(name.c_str() + 1); v > version) version = v, newest = i->path();
@@ -902,39 +979,42 @@ static void defuseAutosave() {
     if (!goodSave(data, info)) return logf("autosave of the replay: the checksums do not match, not changed");
     stampSave(data, info, kViceCityDay);
     const bool ok = write(newest / L"0", data) && write(newest / L"1", info);
-    g_autosaveSeen = autosaveTime();
+    g_autosaveSeen = autosaveTime(saves);
     logf("autosave of the replay v%d: time set to 2002-10-29, %s", version, ok ? "ok" : "FAILED");
 }
 
+// Copies the saves folder to backups\<time>\<runner>\saves, the layout that restore-saves.ps1 reads. from.txt has the path of
+// the folder. When it returns false, the player knows why, and nothing can start.
+// ponytail: keeps every backup (about 8 MB each); delete old ones by hand, add a limit if the folder grows too big.
 static bool backupSaves(std::string& name) {
-    const bool vodka = isVodka();
+    g_savesNext = 0;
     const fs::path from = savesFolder();
-    if (from.empty()) return false;
+    if (from.empty()) return say(g_savesWhy, 20000), false;
     SYSTEMTIME t;
     GetLocalTime(&t);
     char stamp[32];
     snprintf(stamp, sizeof(stamp), "%04d-%02d-%02d_%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     name = stamp;
     try {
-        fs::path to = g_dir / L"backups" / stamp / (vodka ? L"Vodka" : L"LarpCity") / L"saves";
+        const fs::path to = g_dir / L"backups" / stamp / runnerName(from) / L"saves";
         fs::create_directories(to.parent_path());
+        std::ofstream(to.parent_path() / L"from.txt", std::ios::binary) << from.u8string() << '\n';
         fs::copy(from, to, fs::copy_options::recursive);
         size_t files = 0;
+        bool same = true;
         for (const auto& e : fs::recursive_directory_iterator(from))
-            if (e.is_regular_file()) {
-                files++;
-                if (fs::file_size(to / fs::relative(e.path(), from)) != e.file_size()) return false;
-            }
-        return files > 0;
+            if (e.is_regular_file()) files++, same &= fs::file_size(to / fs::relative(e.path(), from)) == e.file_size();
+        if (same && files) return true;
+        logf("backup: %zu files, the copy is %s", files, same ? "the same" : "different");
     } catch (const std::exception& e) {
         logf("backup: %s", e.what());
-        return false;
     }
+    return say("the save backup failed, so nothing was started"), false;
 }
 
 // ---- Replay --------------------------------------------------------------------------------------
 
-static const char* const kVersion = "1.5.0";
+static const char* const kVersion = "1.6.0";
 enum Phase { IDLE, JUMPING, LANDING, REPLAY, SAVING, SURVEY };
 static Phase g_phase = IDLE;
 static Row g_now;
@@ -1106,7 +1186,6 @@ static void logMission(const char* when) {
 }
 
 // The mission of a quick replay that was started and not ended, kept in MissionReplay.ini over a restart of the game.
-static std::wstring iniPath() { return (g_dir / L"MissionReplay.ini").wstring(); }
 static std::string g_pending;
 static size_t g_pendingBefore;
 static void setPending(const std::string& id, size_t finished) {
@@ -1132,6 +1211,7 @@ static void setOpen(uint32_t node, size_t finished) {
     const std::string ini = (g_dir / L"MissionReplay.ini").string();
     auto put = [&](const char* key, const std::string& v) { WritePrivateProfileStringA("Replay", key, v.c_str(), ini.c_str()); };
     if (!g_openBefore) put("slot", std::to_string(autosaveTime().time_since_epoch().count()));  // the oldest one counts
+    if (finished) WritePrivateProfileStringW(L"Replay", L"folder", savesFolder().c_str(), iniPath().c_str());
     g_openNode = node, g_openBefore = finished;
     put("node", std::to_string(node)), put("before", std::to_string(finished));
 }
@@ -1146,7 +1226,11 @@ static void loadOpen() {
     GetPrivateProfileStringA("Replay", "slot", "0", b, sizeof(b), ini.c_str());
     g_autosaveSeen = fs::file_time_type(fs::file_time_type::duration(_strtoi64(b, nullptr, 10)));
     logf("the last replay was not ended by a load of the real save");
-    defuseAutosave();
+    wchar_t folder[1024] = L"";  // where that replay was. This game can have another one, so it is not proof for savesFolder
+    GetPrivateProfileStringW(L"Replay", L"folder", L"", folder, 1024, iniPath().c_str());
+    if (!*folder) return logf("its saves folder is not known, so its autosave keeps its date");
+    defuseAutosave(folder);
+    g_savesSince = fs::file_time_type::clock::now();  // the write of the line before is not from the game
 }
 
 static bool canQuick(const Row& row) {
@@ -1318,7 +1402,7 @@ static void startReplay(const Row& row, bool quick) {
     // it did not. So the message for a stuck jump asks for a load of the manual save.
     if (!quick) logf("the story in the game: %s", scriptThread() == g_firstThread ? "opened by the game" : "loaded by hand");
     std::string backup;
-    if (!backupSaves(backup)) return say("the save backup failed, so nothing was started");
+    if (!backupSaves(backup)) return;
     logf("backup %s", backup.c_str());
     logContent(("before the replay of " + row.title).c_str());
     if (quick) {
@@ -1395,7 +1479,7 @@ static void tickSaving() {
         if (!g_now.id.empty()) logf("flag 7 of %s after the load: %d", g_now.id.c_str(), missionDone(g_now.id));
         logStates(active);
         if (!g_pending.empty() && g_now.id == g_pending && missionDone(g_pending)) setPending("", 0);
-        g_autosave = std::max(autosaveTime(), fs::file_time_type::min() + fs::file_time_type::duration(1));
+        g_autosave = autosaveBase();
         const bool queued = askBool(0x25B9A814D864F969ull, Args{}.cell(0));  // queue an autosave (ViceHook tested 0)
         logf("autosave asked for: %s", queued ? "queued" : "not queued");
         g_since = now;
@@ -1431,7 +1515,7 @@ static void tickOpen() {
     g_leaked = replayStory(t == g_firstThread, active.count(g_openNode) != 0, finished.size(), g_openBefore);
     logf("open replay %08X: finished %zu, before %zu, this story is %s", g_openNode, finished.size(), g_openBefore, g_leaked ? "from the replay" : "not from it");
     if (g_leaked) return say("this story is from a replay. Do not save. Load your manual save", 15000);
-    slot = autosaveTime();
+    slot = autosaveBase();
     g_now = Row{};
     g_phase = SAVING;
     g_since = now;
@@ -1985,7 +2069,7 @@ static void startSurvey() {
     if (!findRunner() || !readFlow(active, finished)) return say("the story is not readable yet. Try again in a moment");
     if (missionRunning()) return say("a mission is in progress. Finish it first");
     std::string backup;
-    if (!backupSaves(backup)) return say("the save backup failed, so nothing was started");
+    if (!backupSaves(backup)) return;
     int chapter = 0;
     for (const auto& m : kStory)
         if (m.id[0] && strcmp(m.kind, "Story") == 0 && m.chapter > chapter && missionDone(std::string(m.id))) chapter = m.chapter;
@@ -2165,7 +2249,7 @@ static void tickReplay() {
         fixClock();
         // A load of an autosave with the replay story builds the world again, without the leftovers of the real save.
         if (!g_reloaded) {
-            g_autosave = std::max(autosaveTime(), fs::file_time_type::min() + fs::file_time_type::duration(1));
+            g_autosave = autosaveBase();
             g_saveAsked = now;
             logf("autosave of the replay asked for: %s", askBool(0x25B9A814D864F969ull, Args{}.cell(0)) ? "queued" : "not queued");
         }
