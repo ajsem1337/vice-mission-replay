@@ -10,7 +10,7 @@
 
 **[⬇ Download](https://github.com/bwcon/vice-mission-replay/releases)** · **[▶ Watch the videos](https://bwcon.github.io/vice-mission-replay/)** · press **F5** (or **LB + left stick click**) in the game
 
-🌴 **[Check out my other mods here](https://bwcon.github.io/)**
+🌴 **[Check out my other mods here](https://bwcon.github.io/vcmods/)**
 
 > [!CAUTION]
 > **Protect your saves. Read this before your first replay.**
