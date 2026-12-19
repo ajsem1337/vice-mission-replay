@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.1
+
+- A new menu in the style of Vice City FPV, in pink and cyan. Lists are on the left. The picture, the recap or the save rules are on the right. The menu design is by DeraFPV, the creator of LeonidaFPV.
+- New tab Settings: Replay text, Send scene names and Update scene names. They were below the chapters before.
+- New tab About: the three rules that protect your saves, a link to this page, and the credits.
+- The recap and the picture of a finished mission are always there, so Left and Right do not hide them any more. A mission that you did not finish shows no recap.
+- The start page has rows for the method, the part and the favorite.
+- All messages of the mod are cards in the look of the menu, at the top right. They do not cover the cards of my other mods. The bar on the left tells the kind: pink and cyan for information, amber if you must do something, teal if it worked. The REPLAY MODE text and the warnings have the same letters.
+- After you load your manual save, a message stays on the screen until the autosave is restored. Do not quit the game before that.
+- The key hints show the buttons of the controller when you use it.
+- Esc goes back and closes the menu, like Backspace.
+- LB and RB change the tab when you let them go. So LB + left stick click and RB + D-pad right do not also change the tab.
+- The game gets no mouse buttons while the menu is open, and no keys for a moment after it closes.
+- The letters need ViceHook 0.15.0. With an older ViceHook, the menu uses a font of Windows.
+- `restore-saves.ps1` replaces only a folder that ends with `7952987A\saves`, if you do not give another one.
+
 ## 1.6.0
 
 - The save backup works with any game runner. The mod does not look at the name of the runner any more. It takes the saves folder that got a save since you started the game.

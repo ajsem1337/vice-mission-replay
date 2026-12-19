@@ -13,6 +13,7 @@ Copy-Item (Join-Path $root 'tools\mission-replay\third_party\LICENSE-vicehook.tx
 foreach ($f in 'tools\stages\stages.txt', 'tools\stages\LICENSE-openrage.txt', 'tools\lists\Get lists.cmd') {
     Copy-Item (Join-Path $root $f) (Join-Path $stage 'MissionReplay')
 }
+Copy-Item (Join-Path $root 'tools\mission-replay\ui') (Join-Path $stage 'MissionReplay\ui') -Recurse  # the pictures and fonts of the menu
 foreach ($f in 'get-lists.ps1', 'missions.txt') { Copy-Item (Join-Path $root "tools\lists\$f") (Join-Path $stage 'MissionReplay\tools') }  # never the folder game: it is data of the game
 # Not Compress-Archive: PowerShell 5 writes \ in the paths, and Linux tools read them wrong.
 Remove-Item "$stage.zip" -Force -ErrorAction SilentlyContinue

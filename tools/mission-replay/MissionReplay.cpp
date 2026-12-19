@@ -43,7 +43,7 @@
 // ---- Pure parts (also built by the self-check) ---------------------------------------------------
 
 struct Vec { float x = 0, y = 0, z = 0, w = 0; };  // two native cells
-enum Tab { T_STORY, T_SIDE, T_MISSED, T_FAVS, T_COUNT };
+enum Tab { T_STORY, T_SIDE, T_MISSED, T_FAVS, T_SETTINGS, T_ABOUT, T_COUNT };
 struct Row { uint32_t node; std::string id, title; int chapter; Tab tab; bool hasStart; Vec start; };
 
 // The list of ViceHook, and the encounters of the open world that it does not have. The roadside abduction has nine places,
@@ -305,22 +305,6 @@ static bool hourOk(const Rule& r, int hour) {
 }
 // The last hour of the window. The hour does not matter for the mission: Day Release sets its own clock at each part.
 static int goodHour(const Rule& r) { return (r.to + 23) % 24; }
-
-// TEXT in lines of at most WIDTH bytes, cut at spaces. ViceHook cannot measure text, so WIDTH is an estimate.
-static std::vector<std::string> wrapText(const std::string& text, size_t width) {
-    std::vector<std::string> lines;
-    std::string line;
-    for (size_t at = 0; at < text.size();) {
-        size_t end = std::min(text.find(' ', at), text.size());
-        std::string word = text.substr(at, end - at);
-        at = end + 1;
-        if (word.empty()) continue;
-        if (!line.empty() && line.size() + 1 + word.size() > width) lines.push_back(line), line.clear();
-        line += (line.empty() ? "" : " ") + word;
-    }
-    if (!line.empty()) lines.push_back(line);
-    return lines;
-}
 
 // The row after STEP. A single press goes around the ends; a held key (WRAP false) stops there.
 static int moveSel(int sel, int step, int count, bool wrap) {
@@ -618,8 +602,6 @@ int main(int argc, char** argv) {
     assert(submissionUrl("https://x", "1.0", std::vector<Submission>(500, {1, 2, "A mission, part 10", "A longer name of a scene", false}), used).size() <= kUrlMax && used.size() > 10 && used.size() < 500);
     assert(clip("abcdef", 6) == "abcdef" && clip("abcdefg", 6) == "abc...");
     assert(!parseStages("", stages) && !parseStages("7937EE84 15904341D72D8A53 71 0 1=a 2=b", stages) && !parseStages("7937EE84 15904341D72D8A53 70 0 1=a", stages));
-    assert((wrapText("one two  three", 7) == std::vector<std::string>{"one two", "three"}));
-    assert((wrapText("averylongword x", 5) == std::vector<std::string>{"averylongword", "x"}) && wrapText("", 5).empty());
     {  // the saves folder of the running game, in a test folder
         namespace fs = std::filesystem;
         const fs::path top = fs::temp_directory_path() / ("mr-saves-" + std::to_string(GetCurrentProcessId())), roaming = top / L"roaming", local = top / L"local";
@@ -673,7 +655,6 @@ static void (*vhPush)(uint64_t);
 static uint64_t* (*vhCall)();
 static void (*vhKeyReg)(KeyHandler);
 static void (*vhKeyUnreg)(KeyHandler);
-static void (*vhNotify)(const char*);
 static int (*vhFlowRun)(const char*, char*, int);
 static BOOL (*vhPad)(VhPad*);
 static void* (*vhGameBase)();
@@ -682,6 +663,10 @@ static void (*vhRect)(float, float, float, float, uint32_t);
 static void (*vhText)(const char*, float, float, float, uint32_t, int);
 static int (*vhTexture)(const char*);
 static void (*vhImage)(int, float, float, float, float, float);
+static float (*vhWidth)(const char*, float);                                                  // since ViceHook 0.10.0
+static void (*vhTextFont)(const char*, float, float, float, uint32_t, int, int);             // since 0.11.0
+static int (*vhFont)(const char*, int, BOOL);                                                 // since 0.15.0, and the next one
+static float (*vhWidthFont)(const char*, float, int);
 template <typename T> static bool bind(T& f, const char* name) {
     f = reinterpret_cast<T>(GetProcAddress(g_vh, name));
     return f != nullptr;
@@ -707,36 +692,35 @@ static void logf(const char* fmt, ...) {
     fputc('\n', f);
     fclose(f);
 }
-// Messages to the player. ViceHook's own box has one line and a fixed width, and long texts went past it.
-// So these have their own box, with as many lines as they need. A long text stays longer.
-struct Message { std::string text; ULONGLONG until; };
+// Messages to the player: cards in the look of the menu, drawn by drawMessages. A long text stays longer.
+enum Tone { INFO, WARN, GOOD };  // the color of the bar: pink to cyan, amber, teal
+struct Message { std::string text; ULONGLONG shown; Tone tone; ULONGLONG since = 0, until = 0; int place = -1; float y = -1; };  // until 0: not on the screen yet
 static std::vector<Message> g_messages;
-static void say(std::string s, ULONGLONG shown = 0) {
+// Several mods show such cards at the top right, so they share a list of places in the memory of the game. Each card stands
+// below the older ones, from whichever mod. All zero at the start. HUD Meters has the same list.
+struct CardPlace {
+    volatile LONG64 until;  // GetTickCount64 when the card goes away. A place in the past is free.
+    volatile LONG64 since;  // when it came: the older card is higher
+    float height;           // with the gap below it, in lines of a 1080 screen
+    float spare;
+};
+constexpr int kPlaces = 16;
+static CardPlace g_noPlaces[kPlaces];
+static CardPlace* g_places = g_noPlaces;
+static void loadPlaces() {  // the memory stays until the game ends
+    const std::wstring name = L"Local\\ViceCityModCards." + std::to_wstring(GetCurrentProcessId());
+    const HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(CardPlace) * kPlaces, name.c_str());
+    if (void* p = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(CardPlace) * kPlaces) : nullptr) g_places = static_cast<CardPlace*>(p);
+}
+static void freePlace(int place) { if (place >= 0) g_places[place].until = 0; }
+static void say(std::string s, ULONGLONG shown = 0, Tone tone = INFO) {
     logf("%s", s.c_str());
     if (!s.empty()) s[0] = static_cast<char>(toupper(static_cast<unsigned char>(s[0])));
-    if (g_messages.size() >= 3) g_messages.erase(g_messages.begin());
-    g_messages.push_back({s, GetTickCount64() + (shown ? shown : 4000 + 60 * s.size())});
+    if (g_messages.size() >= 3) freePlace(g_messages[0].place), g_messages.erase(g_messages.begin());
+    g_messages.push_back({s, shown ? shown : 4000 + 60 * s.size(), tone});
 }
-static void drawMessages(float x) {
-    const ULONGLONG now = GetTickCount64();
-    g_messages.erase(std::remove_if(g_messages.begin(), g_messages.end(), [&](const Message& m) { return now >= m.until; }), g_messages.end());
-    constexpr float w = 0.30f, size = 0.019f, lineH = 0.026f;
-    RECT c{};
-    GetClientRect(GetForegroundWindow(), &c);
-    const float aspect = c.bottom > 0 ? static_cast<float>(c.right) / static_cast<float>(c.bottom) : 16.0f / 9.0f;
-    const size_t chars = static_cast<size_t>(std::max(20.0f, (w - 0.022f) * aspect / (size * 0.56f)));
-    float bottom = 0.80f;  // above the map and above the messages of ViceHook
-    for (auto m = g_messages.rbegin(); m != g_messages.rend(); ++m) {
-        const auto lines = wrapText(m->text, chars);
-        const float h = 0.016f + lineH * static_cast<float>(lines.size());
-        bottom -= h;
-        vhRect(x, bottom, w, h, 0x14101EE8);
-        vhRect(x, bottom, 0.004f, h, 0xFF3C96FF);
-        float y = bottom + 0.009f;
-        for (const std::string& l : lines) vhText(l.c_str(), x + 0.011f, y, size, 0xFFFFFFF0, 0), y += lineH;
-        bottom -= 0.008f;
-    }
-}
+static void sayWarn(const std::string& s, ULONGLONG shown = 0) { say(s, shown, WARN); }
+static void sayGood(const std::string& s, ULONGLONG shown = 0) { say(s, shown, GOOD); }
 
 // ---- Natives -------------------------------------------------------------------------------------
 
@@ -989,7 +973,7 @@ static void defuseAutosave(const fs::path& saves = savesFolder()) {
 static bool backupSaves(std::string& name) {
     g_savesNext = 0;
     const fs::path from = savesFolder();
-    if (from.empty()) return say(g_savesWhy, 20000), false;
+    if (from.empty()) return sayWarn(g_savesWhy, 20000), false;
     SYSTEMTIME t;
     GetLocalTime(&t);
     char stamp[32];
@@ -1009,12 +993,12 @@ static bool backupSaves(std::string& name) {
     } catch (const std::exception& e) {
         logf("backup: %s", e.what());
     }
-    return say("the save backup failed, so nothing was started"), false;
+    return sayWarn("the save backup failed, so nothing was started"), false;
 }
 
 // ---- Replay --------------------------------------------------------------------------------------
 
-static const char* const kVersion = "1.6.0";
+static const char* const kVersion = "1.7.1";
 enum Phase { IDLE, JUMPING, LANDING, REPLAY, SAVING, SURVEY };
 static Phase g_phase = IDLE;
 static Row g_now;
@@ -1355,8 +1339,8 @@ static void quickOff(const std::string& id) {
     callNative(0xC663AE0D5D968A80ull, Args{}.cell(idHash(id)).cell(2), r);  // flag 2 came on with "content off" (22:58:46)
     setMissionDone(id, true);
 }
-static ULONGLONG g_repairedAt;  // a second message on the screen: the first one was covered by another mod
 // Outside a replay: when a save was loaded that still holds a replay, puts its mission back to complete.
+static ULONGLONG g_repairedAt;  // also a message at the top: another mod covered the first one
 static void tickPending() {
     static uint64_t thread = 0;
     static ULONGLONG since = 0, next = 0;
@@ -1375,26 +1359,26 @@ static void tickPending() {
     quickOff(g_pending);
     logf("repaired: done %d", missionDone(g_pending));
     g_repairedAt = now;
-    say("this save was from a replay. Its mission is marked as complete again");
+    sayGood("this save was from a replay. Its mission is marked as complete again");
 }
 
 static int g_carTries;  // how often the player's car was brought in this replay
 static void startReplay(const Row& row, bool quick) {
-    if (g_leaked) return say("this story is from a replay. Load your manual save first");
-    if (g_phase != IDLE && g_phase != SAVING) return say("load your real save first, then start the next replay");
+    if (g_leaked) return sayWarn("this story is from a replay. Load your manual save first");
+    if (g_phase != IDLE && g_phase != SAVING) return sayWarn("load your real save first, then start the next replay");
     std::set<uint32_t> active, finished;
     if (!findRunner() || !readFlow(active, finished)) {
         logf("runner 0x%llX, flow: %s", static_cast<unsigned long long>(g_runner), g_out.substr(0, 600).c_str());
-        return say("the story is not readable yet. Try again in a moment");
+        return sayWarn("the story is not readable yet. Try again in a moment");
     }
-    if (missionRunning()) return say("a mission is in progress. Finish it first");
+    if (missionRunning()) return sayWarn("a mission is in progress. Finish it first");
     static std::string toldCharacter;
     const std::string wanted = wantedCharacter(ruleOf(row.id).text), played = playedCharacter();
     if (!wanted.empty() && !played.empty() && wanted != played && toldCharacter != row.id) {  // a second start goes on
         toldCharacter = row.id;
-        return say(row.title + " starts only with " + wanted + ". Switch to " + wanted + ", then start the replay again");
+        return sayWarn(row.title + " starts only with " + wanted + ". Switch to " + wanted + ", then start the replay again");
     }
-    if (row.hasStart && inVehicle()) return say("get out of the car first, then start the replay");  // the game put the player back on exit
+    if (row.hasStart && inVehicle()) return sayWarn("get out of the car first, then start the replay");  // the game put the player back on exit
     // Only for a missed mission. The node of a finished one can stay active in a real save: Credit Check, with its "complete"
     // flag on and no marker on the map.
     if (!(row.id.size() && missionDone(row.id)) && active.count(row.node)) return say(row.title + " is still on offer in your story. You can play it there");
@@ -1437,7 +1421,7 @@ static void startReplay(const Row& row, bool quick) {
     bool ok = flowRun(cmd);
     logf("%s (%s), active %zu finished %zu\n%s", cmd, row.id.c_str(), active.size(), finished.size(), g_out.c_str());
     if (!ok || g_out.find("still being watched") != std::string::npos)
-        return say("the jump was refused. Load your real save, then try again");
+        return sayWarn("the jump was refused. Load your real save, then try again");
     g_now = row;
     g_before = finished;
     g_offered = active;
@@ -1453,7 +1437,7 @@ static void gpsOff();
 static void endReplay() {
     gpsOff();
     if (!g_quick && !g_now.title.empty()) defuseAutosave();
-    say("another save is loaded. The replay is over. Play on, an autosave follows");
+    sayWarn("manual save loaded. The replay is over. Please wait until confirmation that the autosave is restored before quitting the game");
     g_before.clear();
     g_phase = SAVING;
     g_since = GetTickCount64();
@@ -1473,7 +1457,7 @@ static void tickSaving() {
         if (busy && waited < 120000) return;
         if (busy) {
             g_phase = IDLE;
-            return say("no autosave was made: the game was busy. Your autosave slot can still hold the replay");
+            return sayWarn("no autosave was made: the game was busy. Your autosave slot can still hold the replay");
         }
         logContent("15 s after the load of the real save");
         if (!g_now.id.empty()) logf("flag 7 of %s after the load: %d", g_now.id.c_str(), missionDone(g_now.id));
@@ -1486,10 +1470,10 @@ static void tickSaving() {
     } else if (autosaveTime() > g_autosave) {
         g_phase = IDLE;
         setOpen(0, 0);
-        say("the autosave is your real story again");
+        sayGood("the autosave is your real story again. You can quit the game now", 10000);
     } else if (waited > 180000) {  // the game can need more than 30 s
         g_phase = IDLE;
-        say("the game wrote no autosave. Your autosave slot can still hold the replay");
+        sayWarn("the game wrote no autosave. Your autosave slot can still hold the replay");
     }
 }
 
@@ -1514,7 +1498,7 @@ static void tickOpen() {
     since = 0;
     g_leaked = replayStory(t == g_firstThread, active.count(g_openNode) != 0, finished.size(), g_openBefore);
     logf("open replay %08X: finished %zu, before %zu, this story is %s", g_openNode, finished.size(), g_openBefore, g_leaked ? "from the replay" : "not from it");
-    if (g_leaked) return say("this story is from a replay. Do not save. Load your manual save", 15000);
+    if (g_leaked) return sayWarn("this story is from a replay. Do not save. Load your manual save", 15000);
     slot = autosaveBase();
     g_now = Row{};
     g_phase = SAVING;
@@ -1581,7 +1565,7 @@ static void tickJump() {
         if (!g_now.hasStart) say(g_now.title + " is ready. Its start place is not known, so go there yourself");
     } else if (!g_warned && now - g_since > 30000) {
         g_warned = true;
-        say("the jump got stuck. This happens sometimes. Load your manual save, then start the replay again");
+        sayWarn("the jump got stuck. This happens sometimes. Load your manual save, then start the replay again");
     }
 }
 
@@ -1762,7 +1746,7 @@ static bool tickFall() {
     if (g_try < kTries - 1) g_try++;
     g_since = GetTickCount64();
     g_phase = LANDING;
-    say("the ground was not there. You are put back");
+    sayWarn("the ground was not there. You are put back");
     return true;
 }
 
@@ -1801,7 +1785,7 @@ static void loadPlayerLists() {
 }
 // Adds or removes a favorite. A mission without an id cannot be one.
 static void toggleFavorite(const std::string& id, uint32_t stage) {
-    if (id.empty()) return say("this mission cannot be a favorite, because it has no id");
+    if (id.empty()) return sayWarn("this mission cannot be a favorite, because it has no id");
     const int i = favoriteIndex(g_favorites, id, stage);
     if (i >= 0) g_favorites.erase(g_favorites.begin() + i);
     else g_favorites.push_back({id, stage});
@@ -2020,11 +2004,11 @@ static void tickMoment() {
     if (g_wantTries >= 3) {
         logf("moment: %08X not reached", g_want);
         g_want = 0;
-        return say("the part did not start. Choose it again, or use Retry Checkpoint in the pause menu");
+        return sayWarn("the part did not start. Choose it again, or use Retry Checkpoint in the pause menu");
     }
     g_wantAt = now;
     if (!findMission() || stageIndex(g_moments, g_want) < 0) {
-        if (now - g_missionAt > 60000) g_want = 0, say("the mission was not found. It plays from the beginning");
+        if (now - g_missionAt > 60000) g_want = 0, sayWarn("the mission was not found. It plays from the beginning");
         return;
     }
     const Ask ask = askFor(g_moments, g_want, g_wantTries++);
@@ -2064,10 +2048,10 @@ static void writeLists(const StoryMission& m, const std::set<uint32_t>& active, 
     fclose(f);
 }
 static void startSurvey() {
-    if (g_phase != IDLE) return say("load your real save first, then start the survey");
+    if (g_phase != IDLE) return sayWarn("load your real save first, then start the survey");
     std::set<uint32_t> active, finished;
-    if (!findRunner() || !readFlow(active, finished)) return say("the story is not readable yet. Try again in a moment");
-    if (missionRunning()) return say("a mission is in progress. Finish it first");
+    if (!findRunner() || !readFlow(active, finished)) return sayWarn("the story is not readable yet. Try again in a moment");
+    if (missionRunning()) return sayWarn("a mission is in progress. Finish it first");
     std::string backup;
     if (!backupSaves(backup)) return;
     int chapter = 0;
@@ -2204,7 +2188,7 @@ static void tickReplay() {
     // node in the list: there, the game sets the "complete" flag again.
     if (g_quick ? g_played && !playing && missionDone(g_now.id) : !active.count(g_now.node)) {
         g_finished = true;
-        return say(g_now.title + " is finished. Load your manual save when you are ready");
+        return sayGood(g_now.title + " is finished. Load your manual save when you are ready");
     }
     static ULONGLONG playedAt = 0;
     if (playing) return playedAt = now, tickStage(), logClock(), tickCar();
@@ -2233,8 +2217,8 @@ static void tickReplay() {
         g_ready = true;
         const std::string& needs = ruleOf(g_now.id).text;
         logf("%s is ready. Needs: %s", g_now.title.c_str(), needs.c_str());
-        if (const std::string who = wantedCharacter(needs); !who.empty() && playedCharacter() != who) say(g_now.title + " starts only with " + who);
-        else if (!needs.empty() && !partnerRule(needs)) say(g_now.title + " needs: " + needs);
+        if (const std::string who = wantedCharacter(needs); !who.empty() && playedCharacter() != who) sayWarn(g_now.title + " starts only with " + who);
+        else if (!needs.empty() && !partnerRule(needs)) sayWarn(g_now.title + " needs: " + needs);
         repairWorld("ready", active, finished);
         if (g_quick) g_calm = true, logMission("quick replay ready");
     }
@@ -2273,14 +2257,16 @@ static void tickReplay() {
 // ---- Menu ----------------------------------------------------------------------------------------
 
 enum Key { K_NONE, K_TOGGLE, K_UP, K_DOWN, K_PAGEUP, K_PAGEDOWN, K_LEFT, K_RIGHT, K_TABLEFT, K_TABRIGHT, K_OK, K_BACK, K_FAVORITE, K_RENAME, K_ESCAPE, K_CHAR };
-enum Level { L_CHAPTERS, L_MISSIONS, L_CONFIRM, L_MOMENTS, L_PARTS, L_FAVS, L_NAME, L_CLASH };
-constexpr int kPage = 14;
+enum Level { L_CHAPTERS, L_MISSIONS, L_CONFIRM, L_MOMENTS, L_PARTS, L_FAVS, L_NAME, L_CLASH, L_SETTINGS, L_ABOUT };
+constexpr int kPage = 8, kSubPage = 7;  // the rows that fit, without and with a heading
 struct Press { Key key; bool held; char c = 0; };
 static std::vector<Row> g_all, g_rows;  // every mission on offer, and those of the open tab and chapter
 static std::vector<int> g_chapters;     // the chapters of the open tab
 static Tab g_tab = T_STORY;
 static Level g_level = L_CHAPTERS;
-static int g_chapterSel, g_sel, g_top;
+static int g_chapterSel, g_sel, g_top, g_setSel, g_aboutSel, g_startSel;
+constexpr int kAboutRows = 3;
+static bool g_padUsed;  // the last button was on the controller: the hints show its buttons
 static bool g_open;
 static std::map<std::string, Vec> g_starts;
 static bool g_useJump;  // the method chosen on the confirm page: false: quick
@@ -2312,6 +2298,7 @@ static char charOf(DWORD key, BYTE scan) {
 
 static void keyHandler(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     if (key < 256) g_down[key] = isUp ? 0 : 0x80;
+    if (!isUp) g_padUsed = false;
     if (g_open && g_level == L_NAME && key != VK_F5) {
         if (isUp || wasDown) return;
         if (key == VK_RETURN) g_keys.push_back({K_OK, false});
@@ -2322,7 +2309,7 @@ static void keyHandler(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOO
     }
     Key k = key == VK_F5 ? K_TOGGLE : key == VK_UP ? K_UP : key == VK_DOWN ? K_DOWN : key == VK_PRIOR ? K_PAGEUP
           : key == VK_NEXT ? K_PAGEDOWN : key == VK_LEFT ? K_LEFT : key == VK_RIGHT ? K_RIGHT : key == VK_RETURN ? K_OK
-          : key == VK_BACK ? K_BACK : key == 'F' ? K_FAVORITE : key == 'R' ? K_RENAME
+          : key == VK_BACK || key == VK_ESCAPE ? K_BACK : key == 'F' ? K_FAVORITE : key == 'R' ? K_RENAME
           : key == 'Q' ? K_TABLEFT : key == 'E' ? K_TABRIGHT : K_NONE;
     if (isUp) keyUp(k);
     else if (!wasDown) keyDown(k);
@@ -2340,19 +2327,28 @@ static void readPad() {  // these buttons together open and close; d-pad, A, B, 
                                                             {0x0008, K_RIGHT}, {0x1000, K_OK}, {0x2000, K_BACK}};
     static const struct { unsigned bit; Key key; } tabs[] = {{0x0100, K_TABLEFT}, {0x0200, K_TABRIGHT}};
     static unsigned prev = 0;
-    static bool toggled = false;  // the buttons that opened or closed the menu are still down
+    static unsigned alone = 0;  // LB or RB is down, and no other button was pressed with it
     VhPad p{};
     if (!vhPad || !vhPad(&p)) return;
-    unsigned cur = p.buttons, down = cur & ~prev, up = prev & ~cur;
+    const unsigned cur = p.buttons, down = cur & ~prev, up = prev & ~cur;
     prev = cur;
-    if (g_padBits && (cur & g_padBits) == g_padBits && (down & g_padBits)) toggled = true, keyDown(K_TOGGLE);
-    // A button that is also one of those counts when it goes up, so that LB + LS does not change the tab.
+    if (down) g_padUsed = true;
+    // LB and RB are also in LB + LS (this menu) and RB + D-pad right (ViceMenu). So they count when they go up, and only
+    // alone. The d-pad does nothing while one of them is down. These rules are the same in all our mods.
+    for (const auto& m : tabs) {
+        if (down & m.bit) alone |= m.bit;
+        if (cur & ~m.bit) alone &= ~m.bit;
+    }
+    if (g_padBits && (cur & g_padBits) == g_padBits && (down & g_padBits)) alone = 0, keyDown(K_TOGGLE);
     for (const auto& m : tabs)
-        if (g_level != L_NAME && !toggled && ((g_padBits & m.bit ? up : down) & m.bit)) keyDown(m.key);
-    if (!(cur & g_padBits)) toggled = false;
+        if (up & alone & m.bit) {
+            alone &= ~m.bit;
+            if (g_level != L_NAME) keyDown(m.key);
+        }
     for (const auto& m : map) {
-        if (down & m.bit) keyDown(g_level == L_NAME && m.key == K_BACK ? K_ESCAPE : m.key);
-        if (up & m.bit) keyUp(m.key);
+        const bool shut = (m.bit & 0x000F) && (cur & 0x0300);
+        if ((down & m.bit) && !shut) keyDown(g_level == L_NAME && m.key == K_BACK ? K_ESCAPE : m.key);
+        if ((up & m.bit) || shut) keyUp(m.key);
     }
 }
 static void repeatKey() {
@@ -2393,6 +2389,8 @@ static void showChapters(int tab) {
     g_tab = static_cast<Tab>((tab + T_COUNT) % T_COUNT);
     g_fromFavs = false;
     if (g_tab == T_FAVS) return buildFavorites(), void(g_level = L_FAVS);
+    if (g_tab == T_SETTINGS) return void((g_level = L_SETTINGS, g_setSel = 0));
+    if (g_tab == T_ABOUT) return void((g_level = L_ABOUT, g_aboutSel = 0));
     g_level = L_CHAPTERS;
     g_chapters.clear();
     for (const Row& r : g_all)  // sorted by chapter
@@ -2414,15 +2412,7 @@ static void showMissions() {
 // The Story Recap text and picture of the selected mission, from details.txt and tiles\\<id>.png.
 static std::map<std::string, std::string> g_details;
 static std::map<std::string, int> g_tiles;  // mission id -> texture, loaded when first shown; -1: no picture
-static bool g_showDetails;
-
-static void toggleDetails() {
-    if (g_details.empty()) return;  // "Get lists.cmd" was not run, or with -NoRecap
-    g_showDetails = !g_showDetails;
-    WritePrivateProfileStringW(L"MissionReplay", L"details", g_showDetails ? L"1" : L"0", iniPath().c_str());
-}
 static void loadDetails() {
-    g_showDetails = GetPrivateProfileIntW(L"MissionReplay", L"details", 0, iniPath().c_str()) != 0;
     g_details.clear();
     if (FILE* f = _wfopen((gameDir() / L"details.txt").c_str(), L"r")) {
         static char line[4096];
@@ -2460,11 +2450,11 @@ static std::string g_updateRow, g_updateSay;    // the result, in the menu
 
 // In a running replay, F5 shows the parts of the mission, never the list of missions.
 static void openMoments() {
-    if (g_stages.empty()) return say("stages.txt is missing: see the README");
+    if (g_stages.empty()) return sayWarn("stages.txt is missing: see the README");
     if (!findMission()) return say(g_want || GetTickCount64() - g_missionAt < 15000 ? "the part is still loading. Try again in a moment" : "the parts of this mission are not known");
     g_level = L_MOMENTS;
     g_sel = std::max(0, stageIndex(g_moments, g_stageNow));
-    g_top = scrollTop(0, g_sel, kPage);
+    g_top = scrollTop(0, g_sel, kSubPage);
     g_open = true;
 }
 
@@ -2484,6 +2474,7 @@ static void refreshLists() {
     g_all = buildRows(starts, everDone);
     loadRules();
     loadStages();
+    loadDetails();
     std::string ids;
     for (const Row& r : g_all)
         if (r.tab != T_MISSED) ids += " " + r.id;
@@ -2496,8 +2487,7 @@ static void openMenu() {
     if (g_update == U_NONE) g_updateRow.clear();
     refreshLists();
     if (std::error_code none; g_starts.empty() || g_rules.empty() || !fs::exists(gameDir() / L"flow.txt", none))
-        say("The mission data is missing. Close the game and run \"Get lists.cmd\" in the folder mods\\MissionReplay");
-    loadDetails();
+        sayWarn("The mission data is missing. Close the game and run \"Get lists.cmd\" in the folder mods\\MissionReplay");
     showChapters(T_STORY);  // not the last tab: that looked as if missions were gone
     g_open = true;
 }
@@ -2506,10 +2496,20 @@ static void openMenu() {
 // Story missions use the jump: their places can be closed later in the story.
 static bool defaultJump(const Row& row) { return row.tab == T_STORY || !canQuick(row) || needsJump(row.id) || sharedPlace(row.id, g_starts); }
 
+// The rows of the start page. Start is always the first one.
+enum StartRow { S_START, S_METHOD, S_PART, S_FAVORITE };
+
 // The parts of the selected mission, when its script is known. The first row is the beginning. A missed mission was not
 // played yet, so its parts stay hidden.
 static Stages g_parts;
 static int g_partSel, g_partTop;
+static std::vector<StartRow> startRows() {
+    std::vector<StartRow> rows{S_START, S_METHOD};
+    if (g_parts.script) rows.push_back(S_PART);
+    if (g_rows[g_sel].tab != T_MISSED) rows.push_back(S_FAVORITE);
+    return rows;
+}
+static void openStart() { g_level = L_CONFIRM, g_startSel = 0; }
 static void showParts() {
     const Row& row = g_rows[g_sel];
     g_parts = {};
@@ -2517,7 +2517,8 @@ static void showParts() {
     for (const Stages& s : g_stages)
         if (row.tab != T_MISSED && !row.id.empty() && s.mission == idHash(partsId(row.id)) && s.list.size() > g_parts.list.size()) g_parts = s;
     g_useJump = defaultJump(row);
-    g_level = g_parts.script ? L_PARTS : L_CONFIRM;
+    if (g_parts.script) g_level = L_PARTS;
+    else openStart();
 }
 
 // The confirm page of a favorite, without the lists before it.
@@ -2529,9 +2530,10 @@ static void openFavorite(const FavRow& f) {
     if (stage) {
         if (const Stages* s = stageIndex(g_parts, stage) >= 0 ? &g_parts : stagesWith(g_rows[0].id, stage); s && s != &g_parts) g_parts = *s;
         g_partSel = stageIndex(g_parts, stage) + 1;
+        g_partTop = scrollTop(0, g_partSel, kSubPage);
     }
     g_fromFavs = true;
-    g_level = L_CONFIRM;
+    openStart();
 }
 
 // Typing a name for a part.
@@ -2559,6 +2561,11 @@ static void saveName() {
 // Opens the form on GitHub with the names that were not sent yet. The player reads it there and sends it, or not. The mod
 // itself sends nothing.
 static const char* const kRepo = "https://github.com/bwcon/vice-mission-replay";
+static void openBrowser([[maybe_unused]] const std::string& url) {
+#ifndef MR_NOBROWSER
+    std::thread([w = std::wstring(url.begin(), url.end())] { ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }).detach();
+#endif
+}
 static size_t unsentNames() { return static_cast<size_t>(std::count_if(g_names.begin(), g_names.end(), [](const SceneName& n) { return !n.sent; })); }
 static void sendNames() {
     if (g_names.empty()) return say("you have no scene names yet. Choose a part in the list and press R");
@@ -2570,13 +2577,11 @@ static void sendNames() {
         if (const Stages* s = g_names[i].sent ? nullptr : scriptOf(g_names[i].script))
             if (const int k = stageIndex(*s, g_names[i].stage); k >= 0) all.push_back(submissionOf(*s, k, g_names[i].name)), from.push_back(i);
     const std::string url = submissionUrl(kRepo, kVersion, all, used);
-    if (url.empty()) return say("these names do not fit the parts list of this version");
+    if (url.empty()) return sayWarn("these names do not fit the parts list of this version");
     for (size_t i : used) g_names[from[i]].sent = true;
     saveNames();
     std::ofstream(g_dir / L"send-names.url", std::ios::trunc) << "[InternetShortcut]\nURL=" << url << '\n';  // if the browser does not open
-#ifndef MR_NOBROWSER
-    std::thread([w = std::wstring(url.begin(), url.end())] { ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }).detach();
-#endif
+    openBrowser(url);
     logf("form opened with %zu names, %zu left", used.size(), unsentNames());
     say("your browser has a form with " + std::to_string(used.size()) + (used.size() == 1 ? " name" : " names") + ". Read it and press Create" +
         (unsentNames() ? ". Then send again for the other " + std::to_string(unsentNames()) : ""));
@@ -2589,7 +2594,7 @@ enum Take { TAKE_KEEP, TAKE_ALL, TAKE_UNNAMED, TAKES };
 static std::vector<SceneName> g_fresh;     // the new list, while the player chooses
 static std::vector<NameClash> g_clashes;
 static int g_clashSel, g_clashTop;
-constexpr int kClashRows = kPage - 7;      // the names that fit on the page
+constexpr int kClashRows = 7;      // the names that fit on the page
 static bool readShared() {
 #ifdef MR_NOBROWSER  // the test has no internet: a file in place of it
     std::ifstream f(g_dir / L"test-online.txt", std::ios::binary);
@@ -2656,14 +2661,14 @@ static void takeNames(Take how) {
     g_updateSay = changed ? std::to_string(changed) + (changed == 1 ? " new scene name" : " new scene names") : "The scene names are up to date";
     logf("scene names: choice %d, %zu in the list, %zu new, %zu own names are different", how, g_fresh.size(), changed, g_clashes.size());
 }
-// Below the chapters: replay text, send names if there are some, update names.
-static int chapterRows() { return static_cast<int>(g_chapters.size()) + 2 + !g_names.empty(); }
-static int updateRow() { return chapterRows() - 1; }
+// The Settings tab: replay text, send names if there are some, update names.
+static int settingRows() { return 2 + !g_names.empty(); }
+static int updateRow() { return settingRows() - 1; }
+static void showUpdateRow() { showChapters(T_SETTINGS), g_setSel = updateRow(); }
 static void chooseNames(Take how) {  // from the page
     takeNames(how);
     say(g_updateSay);
-    showChapters(g_tab);
-    g_chapterSel = updateRow();
+    showUpdateRow();
 }
 // Each frame. True: there is a result in g_updateSay.
 static bool tickUpdate() {
@@ -2680,7 +2685,7 @@ static bool tickUpdate() {
     if (g_fresh.empty()) {
         updateFailed();
         logf("scene names: %s, %zu bytes", state == U_CAME ? "not a good list" : "no connection", g_updateText.size());
-    } else if (!g_clashes.empty() && g_open && g_level == L_CHAPTERS) {
+    } else if (!g_clashes.empty() && g_open && g_level == L_SETTINGS) {
         g_updateRow.clear();
         g_clashSel = g_clashTop = 0;
         g_level = L_CLASH;
@@ -2721,15 +2726,24 @@ static void menuKey(const Press& press) {
         if (g_level != L_MOMENTS && g_level != L_NAME) showChapters(g_tab + (k == K_TABRIGHT ? 1 : -1));
         return;
     }
-    const int step = k == K_UP ? -1 : k == K_DOWN ? 1 : k == K_PAGEUP ? -kPage : k == K_PAGEDOWN ? kPage : 0;
+    const int page = g_level == L_CHAPTERS || g_level == L_FAVS ? kPage : kSubPage;
+    const int step = k == K_UP ? -1 : k == K_DOWN ? 1 : k == K_PAGEUP ? -page : k == K_PAGEDOWN ? page : 0;
     if (g_level == L_CHAPTERS) {
         if (k == K_BACK) g_open = false;
-        else if ((k == K_OK || k == K_RIGHT) && g_chapterSel == static_cast<int>(g_chapters.size())) setCorner((g_corner + 1) % CORNERS);
-        else if (k == K_LEFT && g_chapterSel == static_cast<int>(g_chapters.size())) setCorner((g_corner + CORNERS - 1) % CORNERS);
-        else if (k == K_OK && g_chapterSel >= updateRow()) updateNames();
-        else if (k == K_OK && g_chapterSel > static_cast<int>(g_chapters.size())) sendNames();
-        else if (k == K_OK) showMissions();
-        else if (step) g_chapterSel = moveSel(g_chapterSel, step, chapterRows(), !press.held);
+        else if (k == K_OK && !g_chapters.empty()) showMissions();
+        else if (step) g_chapterSel = moveSel(g_chapterSel, step, static_cast<int>(g_chapters.size()), !press.held);
+    } else if (g_level == L_SETTINGS) {
+        g_setSel = std::min(g_setSel, updateRow());  // the last own name can go while the page is open
+        if (k == K_BACK) g_open = false;
+        else if (!g_setSel && (k == K_OK || k == K_RIGHT)) setCorner((g_corner + 1) % CORNERS);
+        else if (!g_setSel && k == K_LEFT) setCorner((g_corner + CORNERS - 1) % CORNERS);
+        else if (k == K_OK && g_setSel == updateRow()) updateNames();
+        else if (k == K_OK) sendNames();
+        else if (step) g_setSel = moveSel(g_setSel, step, settingRows(), !press.held);
+    } else if (g_level == L_ABOUT) {
+        if (k == K_BACK) g_open = false;
+        else if (k == K_OK && g_aboutSel == 1) openBrowser(kRepo), say("your browser has the page of this mod");
+        else if (step) g_aboutSel = moveSel(g_aboutSel, step, kAboutRows, !press.held);
     } else if (g_level == L_FAVS) {
         const int count = static_cast<int>(g_favRows.size());
         if (g_favAsk) {  // only OK removes it, any other key keeps it
@@ -2746,7 +2760,7 @@ static void menuKey(const Press& press) {
     } else if (g_level == L_CLASH) {
         const int count = static_cast<int>(g_clashes.size());
         if (press.held && !step) return;
-        if (k == K_BACK) showChapters(g_tab), g_chapterSel = updateRow(), g_updateRow = "not changed";
+        if (k == K_BACK) showUpdateRow(), g_updateRow = "not changed";
         else if (k == K_OK) chooseNames(static_cast<Take>(g_clashSel));
         else if (k == K_RIGHT && g_clashTop + kClashRows < count) g_clashTop += kClashRows;
         else if (k == K_LEFT) g_clashTop = std::max(0, g_clashTop - kClashRows);
@@ -2759,16 +2773,15 @@ static void menuKey(const Press& press) {
     } else if (g_level == L_MISSIONS) {
         if (k == K_BACK) g_level = L_CHAPTERS;
         else if (k == K_OK) showParts();
-        else if ((k == K_LEFT || k == K_RIGHT) && !press.held) toggleDetails();
         else if (step) {
             g_sel = moveSel(g_sel, step, static_cast<int>(g_rows.size()), !press.held);
-            g_top = scrollTop(g_top, g_sel, kPage);
+            g_top = scrollTop(g_top, g_sel, kSubPage);
         }
     } else if (g_level == L_MOMENTS) {
         if (k == K_BACK) g_open = false;
         else if (step) {
             g_sel = moveSel(g_sel, step, static_cast<int>(g_moments.list.size()), !press.held);
-            g_top = scrollTop(g_top, g_sel, kPage);
+            g_top = scrollTop(g_top, g_sel, kSubPage);
         } else if (k == K_OK) {
             g_open = false;
             const uint32_t want = g_moments.list[g_sel].hash;
@@ -2783,47 +2796,30 @@ static void menuKey(const Press& press) {
         }
     } else if (g_level == L_PARTS) {
         if (k == K_BACK) g_level = L_MISSIONS;
-        else if (k == K_OK) g_level = L_CONFIRM;
+        else if (k == K_OK) openStart();
         else if (k == K_FAVORITE || k == K_LEFT || k == K_RIGHT) toggleFavorite(g_rows[g_sel].id, g_partSel ? g_parts.list[g_partSel - 1].hash : 0);
         else if (k == K_RENAME && g_partSel) startName(g_parts, g_partSel - 1, L_PARTS);
         else if (step) {
             g_partSel = moveSel(g_partSel, step, static_cast<int>(g_parts.list.size()) + 1, !press.held);
-            g_partTop = scrollTop(g_partTop, g_partSel, kPage - 1);
+            g_partTop = scrollTop(g_partTop, g_partSel, kSubPage);
         }
     } else if (k == K_BACK) {
         if (g_fromFavs) showChapters(T_FAVS);
         else g_level = g_parts.script ? L_PARTS : L_MISSIONS;
-    } else if (k == K_FAVORITE && g_rows[g_sel].tab != T_MISSED) {
-        toggleFavorite(g_rows[g_sel].id, g_partSel ? g_parts.list[g_partSel - 1].hash : 0);
-    } else if ((k == K_LEFT || k == K_RIGHT) && !press.held) {
-        if (canQuick(g_rows[g_sel])) g_useJump = !g_useJump;
+    } else if (step) {
+        g_startSel = moveSel(g_startSel, step, static_cast<int>(startRows().size()), !press.held);
+    } else if (const StartRow on = startRows()[g_startSel]; k == K_FAVORITE ? g_rows[g_sel].tab != T_MISSED : on == S_FAVORITE && (k == K_LEFT || k == K_RIGHT || k == K_OK)) {
+        if (!press.held) toggleFavorite(g_rows[g_sel].id, g_partSel ? g_parts.list[g_partSel - 1].hash : 0);
+    } else if (k == K_LEFT || k == K_RIGHT || (k == K_OK && on == S_METHOD)) {
+        if (canQuick(g_rows[g_sel]) && !press.held) g_useJump = !g_useJump;
+    } else if (k == K_OK && on == S_PART) {
+        g_level = L_PARTS;
     } else if (k == K_OK) {
         g_open = false;
         g_startStage = g_partSel ? g_parts.list[g_partSel - 1].hash : 0;
         g_startName = g_partSel ? stageLabel(g_parts, g_partSel - 1) : "";
         startReplay(g_rows[g_sel], !g_useJump);
     }
-}
-
-// The panel to the right of the menu. Only for missions on the list, so it spoils nothing.
-static void drawDetails(const Row& r) {
-    const float x = 0.425f, y = 0.14f, w = 0.34f, pad = 0.012f;
-    RECT c{};
-    GetClientRect(GetForegroundWindow(), &c);
-    const float aspect = c.bottom > 0 ? static_cast<float>(c.right) / static_cast<float>(c.bottom) : 16.0f / 9.0f;
-    const float imageH = (w - 2 * pad) * aspect / 2;  // the pictures are 2:1
-    const std::string id = recapId(r.id);
-    auto d = g_details.find(id);
-    const int tile = tileOf(id);
-    auto lines = wrapText(d != g_details.end() ? d->second : "No recap for this mission.",
-                          static_cast<size_t>(std::max(20.0f, (w - 2 * pad) * aspect / 0.0115f)));
-    const float top = y + 0.02f + (tile >= 0 ? imageH + 0.02f : 0.0f);
-    vhRect(x, y, w, top - y + 0.06f + 0.03f * static_cast<float>(lines.size()), 0x14101EEB);
-    vhRect(x, y, w, 0.004f, 0xFF3C96FF);
-    if (tile >= 0) vhImage(tile, x + pad, y + 0.02f, w - 2 * pad, imageH, 1.0f);
-    vhText(r.title.c_str(), x + pad, top, 0.028f, 0xFFFFFFFF, 0);
-    float ly = top + 0.045f;
-    for (const std::string& l : lines) vhText(l.c_str(), x + pad, ly, 0.022f, 0xC8C8D2FF, 0), ly += 0.03f;
 }
 
 static std::string startText() {
@@ -2833,6 +2829,8 @@ static std::string startText() {
     snprintf(text, sizeof(text), "start: %.0f m%s", std::hypot(p.x - g_now.start.x, p.y - g_now.start.y), g_needPartner ? (g_inviting ? ", partner is coming..." : ", invite your partner") : !g_ready ? ", not ready yet" : "");
     return text;
 }
+
+#include "menu_draw.inc"
 
 // A dot at the mission start, because the map can have no marker for it.
 static void drawDot(Vec at, uint32_t color) {
@@ -2850,154 +2848,16 @@ static void drawStart() {
     if (!g_quick && g_carTries && !g_carDriven && entityThere(g_carNow) && std::hypot(p.x - g_carAt.x, p.y - g_carAt.y) < 200) drawDot(g_carAt, 0x3C96FFE0);
 }
 
-// Four small, half clear lines with the same left edge, in the corner that the player chose.
-static void drawStatus() {
-    struct Line { std::string text; float size, step; uint32_t color; };
-    const std::string stage = g_want ? "going to " + (stageIndex(g_moments, g_want) >= 0 ? stageLabel(g_moments, stageIndex(g_moments, g_want)) : std::string("the part")) : stageText();
-    std::vector<Line> lines{{"REPLAY MODE", 0.016f, 0.020f, 0xFFFFFFB0},
-                            {g_now.title + (stage.empty() ? "" : ": " + stage), 0.014f, 0.019f, 0xFFFFFFB0}};
-    // Without this line, it is not clear that the mission must start first.
-    if (g_startStage && !g_played && !g_playing) lines.push_back({"start it, then it jumps to " + g_startName, 0.014f, 0.019f, 0xFF3C96FF});
-    lines.push_back({g_finished ? "finished: load manual save" : "do not save, load manual save after", 0.013f, 0.018f, 0xFFFFFF70});
-    if (const std::string start = startText(); !start.empty()) lines.push_back({start, 0.013f, 0.018f, 0xFFFFFFB0});
-    RECT c{};
-    GetClientRect(GetForegroundWindow(), &c);
-    const float aspect = c.bottom > 0 ? static_cast<float>(c.right) / static_cast<float>(c.bottom) : 16.0f / 9.0f;
-    float width = 0.09f, height = 0;
-    for (const Line& l : lines) width = std::max(width, static_cast<float>(l.text.size()) * l.size * 0.52f / aspect), height += l.step;
-    Place at = blockAt(g_corner, width, height);
-    if (GetTickCount64() % 1000 < 500) vhText("\xE2\x97\x8F", at.x + 0.012f + 11 * 0.016f * 0.62f / aspect, at.y, 0.016f, 0xFF3030A0, 0);  // blinks like a recorder
-    for (const Line& l : lines) vhText(l.text.c_str(), at.x, at.y, l.size, l.color, 0), at.y += l.step;
-    drawStart();
-}
-
 static void draw() {
-    drawMessages(g_open ? 0.425f : 0.015f);  // next to the open menu
-    constexpr uint32_t white = 0xFFFFFFFF, dim = 0xC8C8D2FF, pink = 0xFF3C96FF;
-    if (g_phase == REPLAY) drawStatus();
-    if (g_repairedAt && GetTickCount64() - g_repairedAt < 20000)
-        vhText("MISSION & MOMENTS REPLAY: save repaired, the mission is complete again", 0.985f, 0.104f, 0.016f, 0xFFFFFFE0, 2);
-    if (g_leaked && g_phase == IDLE)
-        vhText("THIS STORY IS FROM A REPLAY: do not save, load your manual save", 0.5f, 0.06f, 0.024f, 0xFF5050FF, 1);
-    if (g_phase == SURVEY)
-        vhText(("SURVEY " + std::to_string(std::min(g_at + 1, g_survey.size())) + " of " + std::to_string(g_survey.size())).c_str(), 0.985f, 0.104f, 0.016f, 0xFFFFFFB0, 2);
-    if (!g_open) return;
-    const float x = 0.05f, y = 0.14f, w = 0.36f, rowH = 0.036f;
-    vhRect(x, y, w, 0.12f + rowH * kPage, 0x14101EEB);
-    vhRect(x, y, w, 0.004f, pink);
-    vhText("MISSION & MOMENTS", x + 0.012f, y + 0.017f, 0.026f, white, 0);
-    const char* tabs[T_COUNT] = {"Story", "Side", "Missed", "Favorites"};
-    const float tabX[T_COUNT] = {w - 0.157f, w - 0.123f, w - 0.072f, w - 0.012f};
-    for (int i = 0; i < T_COUNT && g_level != L_MOMENTS && g_level != L_NAME; i++) vhText(tabs[i], x + tabX[i], y + 0.02f, 0.024f, i == g_tab ? pink : dim, 2);
-    float ly = y + 0.065f;
-    auto row = [&](const std::string& left, const std::string& right, bool selected) {
-        if (selected) vhRect(x, ly - 0.004f, w, rowH, 0xFF3C9660);
-        vhText(left.c_str(), x + 0.012f, ly, 0.024f, white, 0);
-        vhText(right.c_str(), x + w - 0.012f, ly, 0.02f, dim, 2);
-        ly += rowH;
-    };
-    const auto star = [](const std::string& id, uint32_t stage) { return std::string(favoriteIndex(g_favorites, id, stage) >= 0 ? "\xE2\x98\x85" : ""); };
-    if (g_level == L_NAME) {
-        const Stages* s = scriptOf(g_edit.script);
-        const int i = s ? stageIndex(*s, g_edit.stage) : -1;
-        const StoryMission* m = s ? missionOf(*s) : nullptr;
-        vhText("A name for this part", x + 0.012f, ly, 0.028f, white, 0);
-        ly += rowH;
-        vhText(((m ? std::string(m->title) + ", part " : "Part ") + std::to_string(i + 1) + (i >= 0 && stageLabel(*s, i).rfind("Part ", 0) ? ": " + stageLabel(*s, i) : "")).c_str(),
-               x + 0.012f, ly, 0.022f, pink, 0);
-        ly += 1.5f * rowH;
-        vhRect(x + 0.008f, ly - 0.006f, w - 0.016f, rowH + 0.006f, 0x000000A0);
-        vhText((g_edit.text + (GetTickCount64() % 1000 < 500 ? "_" : "")).c_str(), x + 0.012f, ly, 0.024f, white, 0);
-        ly += 1.5f * rowH;
-        for (const char* l : {"Type a short name in your own words, for example", "\"Jet ski race\". Please do not copy text of the game.", "",
-                              "You see the name at once. To share it, choose", "\"Send scene names\" at the end of the chapter list."}) {
-            vhText(l, x + 0.012f, ly, 0.022f, dim, 0);
-            ly += rowH;
-        }
-    } else if (g_level == L_CLASH) {
-        const int count = static_cast<int>(g_clashes.size());
-        const auto unsent = std::count_if(g_clashes.begin(), g_clashes.end(), [](const NameClash& c) { return !c.own.sent; });
-        vhText(count == 1 ? "1 of your names is different in the new list" : (std::to_string(count) + " of your names are different in the new list").c_str(), x + 0.012f, ly, 0.024f, pink, 0);
-        ly += rowH;
-        row("Keep my names, add the others", "", g_clashSel == TAKE_KEEP);
-        row("Use all new names", "replaces " + std::to_string(count) + " of yours", g_clashSel == TAKE_ALL);
-        row("Only name parts without a name", "changes no name", g_clashSel == TAKE_UNNAMED);
-        if (unsent) vhText((std::to_string(unsent) + (unsent == 1 ? " is" : " are") + " not sent yet (*). To share, go back and send first.").c_str(), x + 0.012f, ly, 0.02f, dim, 0);
-        ly += rowH;
-        vhText("Your name", x + 0.012f, ly, 0.02f, pink, 0);
-        vhText("New name", x + w - 0.012f, ly, 0.02f, pink, 2);
-        ly += rowH;
-        for (int i = g_clashTop; i < std::min(g_clashTop + kClashRows, count); i++) row(clip(g_clashes[i].own.name, 22) + (g_clashes[i].own.sent ? "" : " *"), clip(g_clashes[i].shared, 26), false);
-        if (count > kClashRows) vhText((std::to_string(g_clashTop + 1) + " to " + std::to_string(std::min(g_clashTop + kClashRows, count)) + " of " + std::to_string(count)).c_str(), x + w - 0.012f, y + 0.065f + rowH * (kPage - 1), 0.018f, dim, 2);
-    } else if (g_level == L_FAVS) {
-        const int count = static_cast<int>(g_favRows.size());
-        for (int i = g_favTop; i < std::min(g_favTop + kPage, count); i++) row(g_favAsk && i == g_favSel ? clip(g_favRows[i].label, 32) : g_favRows[i].label, g_favAsk && i == g_favSel ? "remove it?" : "", i == g_favSel);
-        if (!count)
-            for (const char* l : {g_favorites.empty() ? "No favorite moments yet." : "Your favorites are from missions that", g_favorites.empty() ? "Open a mission, select a part, and press Left or Right." : "are not finished in this save."}) {
-                vhText(l, x + 0.012f, ly, 0.022f, dim, 0);
-                ly += rowH;
-            }
-    } else if (g_level == L_MOMENTS) {
-        const int count = static_cast<int>(g_moments.list.size());
-        for (int i = g_top; i < std::min(g_top + kPage, count); i++) {
-            const Stage& s = g_moments.list[i];
-            row(std::to_string(i + 1) + ". " + stageLabel(g_moments, i), star(g_now.id, s.hash) + (s.hash == g_stageNow ? " now" : ""), i == g_sel);
-        }
-    } else if (g_level == L_PARTS) {
-        vhText(g_rows[g_sel].title.c_str(), x + 0.012f, ly, 0.026f, pink, 0);
-        ly += rowH;
-        const int count = static_cast<int>(g_parts.list.size()) + 1;
-        for (int i = g_partTop; i < std::min(g_partTop + kPage - 1, count); i++)
-            row(i ? std::to_string(i) + ". " + stageLabel(g_parts, i - 1) : "From the beginning", star(g_rows[g_sel].id, i ? g_parts.list[i - 1].hash : 0), i == g_partSel);
-    } else if (g_level == L_CHAPTERS) {
-        if (g_chapters.empty()) {
-            vhText(g_tab == T_MISSED ? "No missed side mission from a chapter that is over."
-                   : g_tab == T_SIDE ? "No finished side mission found in this save." : "No finished mission found in this save.",
-                   x + 0.012f, ly, 0.022f, dim, 0);
-            ly += rowH;
-        }
-        for (int i = 0; i < static_cast<int>(g_chapters.size()); i++) {
-            int n = countRows(g_chapters[i]);
-            row("Chapter " + std::to_string(g_chapters[i]), std::to_string(n) + (n == 1 ? " mission" : " missions"), i == g_chapterSel);
-        }
-        row("Replay text", kCornerNames[g_corner], g_chapterSel == static_cast<int>(g_chapters.size()));
-        if (!g_names.empty()) row("Send scene names", unsentNames() ? std::to_string(unsentNames()) + " new" : "all sent", g_chapterSel == static_cast<int>(g_chapters.size()) + 1);
-        row("Update scene names", g_updateRow, g_chapterSel >= updateRow());
-    } else if (g_level == L_MISSIONS) {
-        const int count = static_cast<int>(g_rows.size());
-        for (int i = g_top; i < std::min(g_top + kPage, count); i++)
-            row(g_rows[i].title, i == g_sel ? std::to_string(i + 1) + " of " + std::to_string(count) : "", i == g_sel);
-    } else {
-        const Row& r = g_rows[g_sel];
-        vhText(r.title.c_str(), x + 0.012f, ly, 0.028f, white, 0);
-        vhText(star(r.id, g_partSel ? g_parts.list[g_partSel - 1].hash : 0).c_str(), x + w - 0.012f, ly, 0.024f, pink, 2);
-        ly += rowH;
-        if (g_partSel) vhText(("Starts at: " + stageLabel(g_parts, g_partSel - 1)).c_str(), x + 0.012f, ly, 0.022f, pink, 0);
-        ly += rowH;
-        for (const char* l : {"Your saves are backed up first.", "Save by hand before this: a replay uses the autosave slot.",
-                              r.hasStart ? g_partSel ? "Start the mission as usual. Then it jumps to the part." : "You land near the mission start." : "Start place not known: you go there yourself.",
-                              !g_useJump ? "Method: quick, without a story jump." :
-                              r.tab != T_MISSED ? "Method: story jump. The story of this session changes." : "It does not count as finished in your real save.",
-                              "Never save by hand during the replay.", "Load your manual save when you are done."}) {
-            vhText(l, x + 0.012f, ly, 0.022f, dim, 0);
-            ly += rowH;
-        }
-        if (const std::string& needs = ruleOf(r.id).text; !needs.empty())
-            vhText(("Needs: " + needs).c_str(), x + 0.012f, ly + rowH, 0.022f, white, 0);
-    }
-    vhText(g_level == L_MOMENTS    ? "A / Enter: go here   B / Backspace: close   Left / Right: favorite   R: name"
-           : g_level == L_PARTS    ? "A / Enter: select   B / Backspace: back   Left / Right: favorite   R: name"
-           : g_level == L_NAME     ? "Enter: save   Esc: cancel   Empty: the old name"
-           : g_level == L_CLASH    ? g_clashes.size() > kClashRows ? "A / Enter: choose   B / Backspace: change nothing   Left / Right: more names" : "A / Enter: choose   B / Backspace: change nothing"
-           : g_level == L_FAVS && g_favAsk ? "A / Enter: yes, remove it   B / Backspace: no, keep it"
-           : g_level == L_FAVS     ? "A / Enter: open   B / Backspace: close   LB RB / Q E: tab   Left / Right: remove"
-           : g_level == L_CONFIRM  ? "A / Enter: start the replay   B / Backspace: back   Left / Right: method"
-           : g_level == L_MISSIONS ? g_details.empty() ? "A / Enter: select   B / Backspace: chapters"
-                                    : g_showDetails ? "A / Enter: select   B / Backspace: chapters   Left / Right: hide recap"
-                                                    : "A / Enter: select   B / Backspace: chapters   Left / Right: show recap"
-                                   : "A / Enter: open   B / Backspace: close   LB RB / Q E: tab",
-           x + 0.012f, y + 0.085f + rowH * kPage, 0.018f, dim, 0);
-    if (g_showDetails && !g_details.empty() && (g_level == L_MISSIONS || g_level == L_PARTS || g_level == L_CONFIRM) && !g_rows.empty()) drawDetails(g_rows[g_sel]);
+    g_view.measure();
+    if (g_phase == REPLAY) drawStatus(), drawStart();
+    if (g_open) drawMenu();
+    drawMessages();
+    if (g_leaked && g_phase == IDLE) drawBanner("This story is from a replay", "Do not save. Load your manual save.", WARN);
+    // A player quit the game before the new autosave was there, so this stays until the confirmation.
+    else if (g_phase == SAVING) drawBanner("Restoring the autosave", "Please do not quit the game yet.", WARN);
+    else if (g_repairedAt && GetTickCount64() - g_repairedAt < 20000) drawBanner("Save repaired", "The mission is marked as complete again.", GOOD);
+    if (g_phase == SURVEY) drawBanner("Survey", std::to_string(std::min(g_at + 1, g_survey.size())) + " of " + std::to_string(g_survey.size()), INFO);
 }
 
 #include "vise_page.inc"
@@ -3005,7 +2865,9 @@ static void draw() {
 static void scriptMain() {
     vhKeyReg(keyHandler);
     loadPad();
-    vhNotify(("Mission & Moments Replay on: F5" + (g_padBits ? " or " + g_padText : "")).c_str());
+    loadUi();
+    loadPlaces();
+    sayGood("Mission & Moments Replay on: F5" + (g_padBits ? " or " + g_padText : ""), 10000);
     logf("loaded, version %s", kVersion);
     g_firstThread = scriptThread();
     loadPending();
@@ -3022,8 +2884,10 @@ static void scriptMain() {
         std::vector<Press> keys;
         keys.swap(g_keys);
         for (const Press& k : keys) menuKey(k);
-        if (g_open) {
-            vhBlock(3);  // keyboard, and the pad's d-pad, A and B
+        static ULONGLONG shut = 0;  // and 300 ms longer, so that the Esc or B that closes the menu does nothing in the game
+        if (g_open) shut = GetTickCount64() + 300;
+        if (GetTickCount64() < shut) {
+            vhBlock(7);  // keyboard, the pad's d-pad, A and B, and the mouse buttons
             // And what LB and RB do in the game. DISABLE_CONTROL_ACTION for group 0 alone did not stop the cover.
             uint64_t r[2];
             for (const char* c : {"INPUT_FRONTEND_LB", "INPUT_FRONTEND_RB"}) callNative(0x11D6124E121B891Aull, Args{}.cell(0).cell(joaat(c)), r);  // SET_INPUT_EXCLUSIVE
@@ -3047,10 +2911,11 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         bool ok = bind(vhRegister, "scriptRegister") & bind(vhUnregister, "scriptUnregister") & bind(vhWait, "scriptWait") &
                   bind(vhInit, "nativeInit") & bind(vhPush, "nativePush64") & bind(vhCall, "nativeCall") &
                   bind(vhKeyReg, "keyboardHandlerRegister") & bind(vhKeyUnreg, "keyboardHandlerUnregister") &
-                  bind(vhNotify, "showNotification") & bind(vhBlock, "blockGameInput") & bind(vhRect, "drawRect") &
+                  bind(vhBlock, "blockGameInput") & bind(vhRect, "drawRect") &
                   bind(vhText, "drawText") & bind(vhTexture, "createTexture") & bind(vhImage, "drawImage") &
                   bind(vhFlowRun, "flowRun");
         bind(vhPad, "getPadState");
+        bind(vhWidth, "getTextWidth"), bind(vhTextFont, "drawTextFont"), bind(vhFont, "createFont"), bind(vhWidthFont, "getTextWidthFont");
         bind(vhGameBase, "getGameBase");
         wchar_t path[MAX_PATH];
         GetModuleFileNameW(g_vh, path, MAX_PATH);  // the plugin itself runs from a copy in %TEMP%

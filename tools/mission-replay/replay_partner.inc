@@ -79,7 +79,7 @@ static void callPartner() {
     }
     if (step == S_COMING) g_inviting = false, go(S_START);  // the partner turned around: call again
     if (step == S_START && m.state == 1) {
-        if (tries++ >= 3) return say("your partner does not come. Choose \"Meet Up\" yourself"), go(S_GAVE_UP);
+        if (tries++ >= 3) return sayWarn("your partner does not come. Choose \"Meet Up\" yourself"), go(S_GAVE_UP);
         if (claimPartner()) go(S_CLAIMED);
     } else if (step == S_CLAIMED && (m.state == 0 || now - since > 5000)) {
         const uint8_t on = 1;

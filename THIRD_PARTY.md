@@ -12,6 +12,12 @@
 - `tools/mission-replay/flow_read.h` has code from `src/flow.cpp`. `tools/mission-replay/MissionReplay.cpp` uses its places of the script heaps. `tools/lists/get-lists.ps1` reads the start places in the way of `tools/landmarks.py`.
 - Copyright (c) 2026 Ethan Aldrich. MIT License, same text as above.
 
+## The look of the menu
+
+- The layout, the sizes and the kinds of rows in `tools/mission-replay/menu_draw.inc` come from LeonidaFPV by DeraFPV (Chidera Okonkwo), GPL-3.0, https://github.com/0x-denzel/LeonidaFPV, by way of the menu of Vice City FPV by bwcon, GPL-3.0.
+- The letters are Saira Condensed, Copyright 2020 The Saira Project Authors (https://github.com/Omnibus-Type/Saira), SIL Open Font License 1.1. The full text is in `tools/mission-replay/ui/Saira-OFL.txt`, and in the zip in `MissionReplay/ui`.
+- `tools/mission-replay/make_ui.py` makes the other pictures in the folder `ui`.
+
 ## Facts without code
 
 - VISE (https://github.com/letilav0/VISE, MIT, Copyright (c) 2026 letilav0): mission stages and how the game starts at one, and the table of functions for a page in VISE Menu.

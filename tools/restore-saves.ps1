@@ -34,7 +34,10 @@ $source = Join-Path (Join-Path $folder $Runner) 'saves'
 if (-not (Test-Path -LiteralPath $source)) { throw "No such backup: $source" }
 if (-not (Get-Listing $source)) { throw "The backup is empty: $source" }
 $from = Join-Path (Join-Path $folder $Runner) 'from.txt'
+$given = [bool]$Live
 if (-not $Live) { $Live = if (Test-Path -LiteralPath $from) { [IO.File]::ReadAllText($from).Trim() } else { $old[$Runner] } }
+# A changed from.txt must not lead to another folder: this script replaces the folder.
+if ($Live -and -not $given -and $Live -notlike '[A-Z]:\*\7952987A\saves') { throw "This is not a saves folder: $Live" }
 if (-not $Live) { throw 'The backup does not tell where it is from. Give your saves folder with -Live' }
 if (-not (Test-Path -LiteralPath $Live)) { throw "No live saves folder: $Live" }
 $Live = (Resolve-Path -LiteralPath $Live).ProviderPath.TrimEnd('\')

@@ -6,6 +6,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -56,7 +57,14 @@ static int g_n;
 static WORD g_pad;
 static std::string g_dir;
 static std::vector<std::string> g_texts, g_last;  // what this frame draws, and what the last frame drew
-static FILE* g_shot;                              // the draw calls of one frame, for a picture
+static std::vector<std::string> g_files;          // the pictures and fonts of the plugin, for that picture
+static std::string g_lines, g_lastLines;             // the draw calls of this frame and of the last one
+static void line(const char* f, ...) {
+    char b[2048];
+    va_list a;
+    va_start(a, f), vsnprintf(b, sizeof(b), f, a), va_end(a);
+    g_lines += b;
+}
 
 static uint32_t joaat(const char* s) {
     uint32_t h = 0;
@@ -78,11 +86,26 @@ static void type(const char* text) {
 static bool shows(const std::string& text) {  // also over the end of a line: the width of a line depends on the window in front
     std::string all;
     for (const std::string& t : g_last) all += t + ' ';
-    return all.find(text) != std::string::npos;
+    const auto low = [](std::string t) { for (char& c : t) c = static_cast<char>(tolower(static_cast<unsigned char>(c))); return t; };
+    return low(all).find(low(text)) != std::string::npos;
 }
 static std::string file(const char* name) {
     std::ifstream f(g_dir + "\\MissionReplay\\" + name);
     return {std::istreambuf_iterator<char>(f), {}};
+}
+static float heightOf(const char* text) {  // where the last frame had this text: 0 at the top, 1 at the bottom, -1 nowhere
+    const size_t at = g_lastLines.find(text), from = at == std::string::npos ? at : g_lastLines.rfind('\n', at);
+    float x = 0, y = -1;
+    if (at != std::string::npos) sscanf(g_lastLines.c_str() + (from == std::string::npos ? 0 : from + 1), "T\t%f\t%f", &x, &y);
+    return y;
+}
+// A card of another mod, in the list that all mods share: 100 lines high, for 1.5 seconds.
+static void otherCard() {
+    struct Place { LONG64 until, since; float height, spare; };
+    const std::wstring name = L"Local\\ViceCityModCards." + std::to_wstring(GetCurrentProcessId());
+    const HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Place) * 16, name.c_str());
+    auto* p = static_cast<Place*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Place) * 16));
+    p[15] = {static_cast<LONG64>(GetTickCount64()) + 1500, 1, 100, 0};
 }
 static void expect(bool ok, const char* what) {
     printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
@@ -99,7 +122,11 @@ static std::string row(const char* label, int i = 0) { return reinterpret_cast<c
 static void online(const char* text) { std::ofstream(g_dir + "\\MissionReplay\\test-online.txt", std::ios::binary) << text; }  // in place of the internet
 static void toStart() { for (int i = 0; i < 4; i++) key(VK_RETURN); }  // chapter, mission, part, start
 static void setting(const char* name, const char* value) { WritePrivateProfileStringA("MissionReplay", name, value, (g_dir + "\\MissionReplay\\MissionReplay.ini").c_str()); }
-static void shot(const char* name) { g_shot = fopen((g_dir + "\\" + name + ".txt").c_str(), "w"); }
+static void shot(const char* name) {  // what is on the screen now, before the keys of this step
+    std::ofstream f(g_dir + "\\" + name + ".txt", std::ios::binary);
+    for (const std::string& n : g_files) f << "N\t" << n << '\n';
+    f << g_lastLines;
+}
 
 // Saves of runners, all below build\fake. A save of "an hour ago" is from before this session.
 namespace fs = std::filesystem;
@@ -118,7 +145,7 @@ static std::vector<fs::path> backups() {  // the folders in backups\<time>
     return out;
 }
 
-// A story that the plugin can read (flow_read.h): one active step and one finished step. It is there from step 80.
+// A story that the plugin can read (flow_read.h): one active step and one finished step. It is there from step 95.
 static bool g_story;
 static std::string runnerLine() {
     static uint64_t rec[16], prog[8], lists[2][12], dicts[2][4], state[8], runner[8];
@@ -139,19 +166,25 @@ static std::string runnerLine() {
 static void step(int n) {
     static std::string names;
     switch (n) {
-        case 0: key(VK_F5); break;
-        case 1: expect(shows("Favorites") && shows("Chapter 3") && !shows("Send scene names") && shows("Update scene names"), "the menu opens on the chapters"); key('Q'); break;
-        case 2: expect(shows("No favorite moments yet"), "the favorites are empty"); shot("favorites-empty"); key('E'); break;
+        case 0: {
+            otherCard();
+            std::filesystem::create_directories(g_dir + "\\MissionReplay\\game");
+            std::ofstream(g_dir + "\\MissionReplay\\game\\details.txt") << "ban_safe\tA recap for this test, with enough words for more than one line. It says what happens in the mission, and it comes from the game of the player.\n";
+            key(VK_F5);
+            break;
+        }
+        case 1: expect(shows("Mission & Moments Replay on: F5 or LB + LS"), "a card tells that the mod works"); expect(heightOf("Mission & Moments Replay on") > 0.12f, "it stands below the card of another mod"); expect(shows("Favorites") && shows("Chapter 3") && shows("1 finished mission") && shows("Safe Word") && shows("BACKSPACE") && shows("ESC"), "the menu opens on the chapters"); shot("chapters"); for (int i = 0; i < 3; i++) key('Q'); break;
+        case 2: expect(shows("No favorite moments yet"), "the favorites are empty"); shot("favorites-empty"); for (int i = 0; i < 3; i++) key('E'); break;
         case 3: key(VK_RETURN); break;
-        case 4: expect(shows("Safe Word"), "the mission is in the list"); key(VK_RETURN); break;
+        case 4: expect(shows("Safe Word") && shows("A recap for this test"), "the mission is in the list, with its recap"); shot("missions"); key(VK_RETURN); break;
         case 5: expect(shows("From the beginning"), "the parts"); for (int i = 0; i < 2; i++) key(VK_DOWN); key(VK_RIGHT); break;
         case 6: expect(shows("\xE2\x98\x85") && file("favorites.txt").rfind("ban_safe ", 0) == 0, "Right marks a favorite"); key('R'); break;
         case 7: expect(shows("A name for this part"), "R asks for a name"); type("Test NAME!"); break;
         case 8: expect(shows("Test NAME!"), "typing, with Shift"); shot("name"); key(VK_BACK); key(VK_BACK); type("e, F5?"); key(VK_RETURN); break;
         case 9: expect(shows("2. Test NAMe, F5?") && file("names.txt").find(" 0 Test NAMe, F5?") != std::string::npos, "Enter saves the name"); shot("parts"); key('R'); break;
         case 10: type("xx"); key(VK_ESCAPE); break;
-        case 11: expect(shows("2. Test NAMe, F5?"), "Esc keeps the old name"); key(VK_BACK); key(VK_BACK); break;
-        case 12: expect(shows("Send scene names") && shows("1 new"), "the names can be sent"); shot("chapters"); key(VK_UP); key(VK_UP); key(VK_RETURN); break;
+        case 11: expect(shows("2. Test NAMe, F5?"), "Esc keeps the old name"); key(VK_BACK); key(VK_BACK); key('Q'); key('Q'); break;
+        case 12: expect(heightOf("Mission & Moments Replay on") > 0.03f && heightOf("Mission & Moments Replay on") < 0.07f, "and goes up when that card is gone"); expect(shows("Send scene names") && shows("1 new"), "the names can be sent"); shot("settings"); key(VK_UP); key(VK_UP); key(VK_RETURN); break;
         case 13:
             names = file("send-names.url");
             expect(names.find("issues/new?template=scene-names.yml&version=") != std::string::npos && names.find("&title=%5BScene+names%5D+1+name&names=") != std::string::npos &&
@@ -160,14 +193,14 @@ static void step(int n) {
             key('Q');
             break;
         case 14: expect(shows("Safe Word: Test NAMe, F5?"), "the favorite has the new name"); shot("favorites"); key(VK_RETURN); break;
-        case 15: expect(shows("Starts at: Test NAMe, F5?"), "a favorite opens its start page"); shot("confirm"); key(VK_BACK); break;
+        case 15: expect(shows("Starts at") && shows("Safe Word: Test NAMe, F5?") && shows("Save by hand before this") && shows("Never save by hand during the replay") && shows("Load your manual save when you are done"), "a favorite opens its start page"); shot("confirm"); key(VK_BACK); break;
         case 16: expect(shows("Safe Word: Test"), "Back goes to the favorites"); key('F'), key(VK_BACK); break;
         case 17: expect(shows("Safe Word: Test") && !shows("remove it") && !file("favorites.txt").empty(), "Back keeps the favorite"); key(VK_LEFT), key(VK_RETURN); break;
         case 18: expect(shows("No favorite moments yet") && file("favorites.txt").empty(), "Left, then Enter removes a favorite"); key(VK_F5), g_pad = 0x0140; break;  // LB + LS
         case 19: g_pad = 0; break;
         case 20: expect(shows("MISSION & MOMENTS") && shows("Chapter 3"), "the controller opens the menu on the story, and LB does not change the tab"); g_pad = 0x0200; break;  // RB: the next tab
-        case 21: g_pad = 0, key('Q'), key(VK_RETURN); break;  // and back to the story
-        case 22: key(VK_RETURN); break;
+        case 21: g_pad = 0; break;  // and back to the story
+        case 22: expect(shows("finished side mission") || shows("No finished side mission"), "RB goes to the next tab when it goes up"); key('Q'), key(VK_RETURN), key(VK_RETURN); break;
         case 23: g_pad = 0x0008; break;  // D-pad right on "From the beginning"
         case 24: g_pad = 0; break;
         case 25: expect(file("favorites.txt") == "ban_safe 00000000\n", "a favorite with the controller"); open(1); break;
@@ -190,7 +223,7 @@ static void step(int n) {
         case 43: g_pad = 0; break;
         case 46: expect(shows("Chapter 3") || shows("Safe Word"), "the page opens our menu, and the B that closed VISE Menu does not close it"); key(VK_BACK); break;
         case 47: key(VK_F5); break;
-        case 48: key(VK_UP), key(VK_RETURN); break;  // "Update scene names", without a connection
+        case 48: key('Q'), key('Q'), key(VK_UP), key(VK_RETURN); break;  // "Update scene names", without a connection
         case 49: expect(shows("did not work") && shows("did not come") && file("game\\shared-names.txt").empty(), "no connection: a message, and no file"); online("FC5335B8 907EB0FA First_name\nFC5335B8 CEEF416B From_all_players\n"), key(VK_RETURN); break;
         case 50:
             expect(shows("1 of your names is different in the new list") && shows("Test NAMe, F5?") && shows("From all players") && file("game\\shared-names.txt").empty(), "another name for a named part: the player chooses first");
@@ -211,7 +244,7 @@ static void step(int n) {
             expect(shows("2 new scene names") && !shows("Send scene names") && file("names.txt").empty() && file("names-old.txt") == "FC5335B8 CEEF416B Test_NAMe,_F5?\n", "all: the own name is replaced, and names-old.txt has it");
             key(VK_RETURN);
             break;
-        case 60: expect(shows("up to date"), "the same list again, with no question"); shot("update"), key(VK_DOWN), key(VK_RETURN); break;
+        case 60: expect(shows("up to date"), "the same list again, with no question"); shot("update"), key('E'), key('E'), key(VK_RETURN); break;
         case 61: key(VK_RETURN); break;
         case 62: expect(shows("3. Better name") && shows("2. From all players"), "the parts have the new names"); for (int i = 0; i < 2; i++) key(VK_DOWN); key('R'); break;
         case 63: type("Mine"), key(VK_RETURN); break;
@@ -219,20 +252,34 @@ static void step(int n) {
         case 71: press("Update scene names"); break;
         case 73: expect(row("Mission & Moments Replay").find("Your own names stay") != std::string::npos && file("names.txt").find("Mine") != std::string::npos, "the VISE page updates too, and keeps the own names"); open(0); break;
         case 76: online("FC5335B8 907EB0FA Better_name\n"), key(VK_F5); break;
-        case 77: key(VK_UP), key(VK_RETURN); break;
+        case 77: key('Q'), key('Q'), key(VK_UP), key(VK_RETURN); break;
         case 78: expect(shows("Mine") && shows("Get in the Truck"), "another name than the one in stages.txt: the player chooses too"); key(VK_DOWN), key(VK_RETURN); break;
-        case 79: expect(file("names.txt").empty() && file("names-old.txt").find("CEEF416B Mine\n") != std::string::npos && shows("1 new scene name"), "and the name of the mod is back"); key(VK_F5); break;
+        case 79: expect(file("names.txt").empty() && file("names-old.txt").find("CEEF416B Mine\n") != std::string::npos && shows("1 new scene name"), "and the name of the mod is back"); key('E'); break;
         // The saves. No step uses the real saves of this PC: main() moves APPDATA and LOCALAPPDATA to build\fake.
-        case 80: g_story = true, save("CNF-Larp-Community", "SARC0001", "old runner", true), save("NewRunner", "SARC0001", "before", true), key(VK_F5); break;
-        case 81: toStart(); break;
-        case 83: expect(shows("Save the game by hand") && backups().empty(), "no save from this session: no backup of an old runner, and no replay"); break;
-        case 84: setting("saves", "D:\\nothing\\saves"), key(VK_F5); break;
-        case 85: toStart(); break;
-        case 87: expect(shows("is not a saves folder") && backups().empty(), "a wrong path in the settings: no replay"); setting("saves", saves("CNF-Larp-Community").string().c_str()), key(VK_F5); break;
-        case 88: toStart(); break;
-        case 90: expect(g_last.size() && backups().empty() && shows("Save the game by hand"), "the folder of another runner in the settings: no replay"); setting("saves", nullptr), save("NewRunner", "SARC0002", "real"), key(VK_F5); break;
-        case 91: toStart(); break;
-        case 93: {
+        case 81: expect(shows("Protect your saves") && shows("Only this brings your real story back"), "the About tab has the rules for the saves"); shot("about"); key(VK_DOWN), key(VK_RETURN); break;
+        case 82: expect(shows("your browser has the page"), "and it opens the page of the mod"); key(VK_DOWN); break;
+        case 83: expect(shows("By: Wozman (bwcon)") && shows("Credits and licenses") && shows("Mission & Moments Replay GPL-3.0"), "the credits, with the name of the mod as the heading"); expect(shows("by DeraFPV, the creator of LeonidaFPV"), "and with thanks for the menu design"); shot("credits"); key('Q'), key(VK_RIGHT); break;
+        case 84: expect(shows("bottom right") && file("MissionReplay.ini").find("bottom right") != std::string::npos, "Settings: Right changes the corner"); key(VK_LEFT), key('E'), key('E'), key(VK_RETURN), key(VK_RETURN), key(VK_RETURN); break;
+        case 85: expect(shows("Before you start") && shows("Starts at") && shows("The beginning"), "the start page"); key(VK_UP), key(VK_RIGHT); break;
+        case 86: expect(file("favorites.txt").empty() && shows("Before you start"), "its favorite row removes the favorite"); key(VK_RETURN); break;
+        case 87: expect(file("favorites.txt") == "ban_safe 00000000\n", "and adds it again"); key(VK_UP), key(VK_RETURN); break;
+        case 88: expect(shows("From the beginning") && shows("The whole mission"), "its part row goes to the parts"); for (int i = 0; i < 9; i++) key(VK_DOWN); break;
+        case 89: expect(!shows("From the beginning") && shows("part 9 of"), "a long list scrolls"); shot("scrolled"); key(VK_F5); break;
+        case 90: key(VK_F5); break;
+        case 91: g_pad = 0x0208; break;  // RB + D-pad right opens ViceMenu
+        case 92: g_pad = 0; break;
+        case 93: expect(shows("Chapter 3") && shows("1 finished mission"), "RB + D-pad right does nothing in our menu"); key(VK_ESCAPE); break;
+        case 94: expect(!shows("MISSION & MOMENTS"), "Esc closes the menu"); shot("messages"); break;
+        case 95: g_story = true, save("CNF-Larp-Community", "SARC0001", "old runner", true), save("NewRunner", "SARC0001", "before", true), key(VK_F5); break;
+        case 96: toStart(); break;
+        case 98: expect(shows("Save the game by hand") && backups().empty(), "no save from this session: no backup of an old runner, and no replay"); break;
+        case 99: setting("saves", "D:\\nothing\\saves"), key(VK_F5); break;
+        case 100: toStart(); break;
+        case 102: expect(shows("is not a saves folder") && backups().empty(), "a wrong path in the settings: no replay"); setting("saves", saves("CNF-Larp-Community").string().c_str()), key(VK_F5); break;
+        case 103: toStart(); break;
+        case 105: expect(g_last.size() && backups().empty() && shows("Save the game by hand"), "the folder of another runner in the settings: no replay"); setting("saves", nullptr), save("NewRunner", "SARC0002", "real"), key(VK_F5); break;
+        case 106: toStart(); break;
+        case 108: {
             const auto b = backups();
             expect(b.size() == 1 && b[0].filename() == "NewRunner" && fs::exists(b[0] / "saves\\1\\SARC0002\\v1\\0") && fs::exists(b[0] / "saves\\1\\SARC0001\\v1\\0"), "a runner that the mod does not know: its own saves are in the backup");
             expect(shows("The jump was refused"), "and then the replay starts");
@@ -248,8 +295,8 @@ API void scriptWait(DWORD) {
     static const ULONGLONG start = GetTickCount64();
     static int done = -1;
     Sleep(5);
-    if (g_shot) fclose(g_shot), g_shot = nullptr;
     g_last.swap(g_texts), g_texts.clear();
+    g_lastLines.swap(g_lines), g_lines.clear();
     if (const int n = static_cast<int>((GetTickCount64() - start) / 200); n > done) step(done = n);
 }
 API void nativeInit(uint64_t id) { g_id = id, g_n = 0; }
@@ -267,17 +314,44 @@ API int flowRun(const char* line, char* out, int size) {
 }
 API void keyboardHandlerRegister(KeyHandler h) { g_keys = h; }
 API void keyboardHandlerUnregister(KeyHandler) {}
-API void showNotification(const char*) {}
 API BOOL getPadState(WORD* p) { return memset(p, 0, 12), p[0] = g_pad, TRUE; }
 API void* getGameBase() { return nullptr; }
 API void blockGameInput(uint32_t) {}
-API void drawRect(float x, float y, float w, float h, uint32_t c) { if (g_shot) fprintf(g_shot, "R\t%f\t%f\t%f\t%f\t%08X\n", x, y, w, h, c); }
+API void drawRect(float x, float y, float w, float h, uint32_t c) { line("R\t%f\t%f\t%f\t%f\t%08X\n", x, y, w, h, c); }
 API void drawText(const char* t, float x, float y, float size, uint32_t c, int align) {
     g_texts.push_back(t);
-    if (g_shot) fprintf(g_shot, "T\t%f\t%f\t%f\t%d\t%08X\t%s\n", x, y, size, align, c, t);
+    line("T\t%f\t%f\t%f\t%d\t%08X\t0\t%s\n", x, y, size, align, c, t);
 }
-API int createTexture(const char*) { return -1; }
-API void drawImage(int, float, float, float, float, float) {}
+API int createTexture(const char* path) { return g_files.push_back("i" + std::to_string(g_files.size()) + '\t' + path), static_cast<int>(g_files.size()) - 1; }
+API void drawImage(int id, float x, float y, float w, float h, float a) { line("I\t%d\t%f\t%f\t%f\t%f\t%f\n", id, x, y, w, h, a); }
+#ifndef OLD_HOOK  // what ViceHook 0.15.0 has. The test runs a second time without these, as with an older ViceHook
+static std::vector<std::pair<std::wstring, int>> g_faces;  // numbers from 64
+API int createFont(const char* path, int weight, BOOL) {
+    AddFontResourceExA(path, FR_PRIVATE, nullptr);
+    const int id = 64 + static_cast<int>(g_faces.size());
+    g_faces.push_back({weight == 500 ? L"Saira Condensed Medium" : weight == 600 ? L"Saira Condensed SemiBold" : L"Saira Condensed Bold", weight});
+    return g_files.push_back("f" + std::to_string(id) + '\t' + path), id;
+}
+API float getTextWidthFont(const char* t, float size, int font) {
+    wchar_t w[1024];
+    const int n = MultiByteToWideChar(CP_UTF8, 0, t, -1, w, 1024) - 1;
+    const HDC dc = CreateCompatibleDC(nullptr);
+    const auto& f = g_faces.at(font - 64);
+    const HFONT own = CreateFontW(-1000, 0, 0, 0, f.second, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, f.first.c_str());
+    SelectObject(dc, own);
+    SIZE s{};
+    GetTextExtentPoint32W(dc, w, n, &s);
+    DeleteDC(dc), DeleteObject(own);
+    RECT c{};
+    GetClientRect(GetForegroundWindow(), &c);
+    const bool ok = c.right >= 320 && c.bottom >= 200;
+    return static_cast<float>(s.cx) / 1000 * size * (ok ? static_cast<float>(c.bottom) / static_cast<float>(c.right) : 1080.0f / 1920);
+}
+API void drawTextFont(const char* t, float x, float y, float size, uint32_t c, int align, int font) {
+    g_texts.push_back(t);
+    line("T\t%f\t%f\t%f\t%d\t%08X\t%d\t%s\n", x, y, size, align, c, font, t);
+}
+#endif
 #else
 int main() {  // run in build\fake
     char here[MAX_PATH];

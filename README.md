@@ -19,7 +19,7 @@
 > 2. **Never save by hand during a replay.** That save gets the old story of the replay, and the mod cannot repair it.
 > 3. **Load your manual save when you are done.** Only this brings your real story back.
 >
-> This is an early version. Also keep your own copy of your saves folder. [Your saves](#your-saves) tells where it is.
+> Also keep your own copy of your saves folder. [Your saves](#your-saves) tells where it is.
 
 ## How it works
 
@@ -33,12 +33,16 @@ A replay is a session that you throw away:
 | Choose a chapter | Choose a mission |
 |---|---|
 | ![The list of chapters](docs/media/chapter-list.jpg) | ![The list of missions](docs/media/mission-list.jpg) |
-| **Choose a part** | **Read the page and start** |
-| ![The parts of a mission](docs/media/scene-list.jpg) | ![The start page](docs/media/start-page.jpg) |
+| **Choose a part** | **Find your favorites again** |
+| ![The parts of a mission](docs/media/scene-list.jpg) | ![The favorites](docs/media/favorites.jpg) |
+| **Get the newest names for parts** | **Read how to protect your saves** |
+| ![The settings](docs/media/settings.jpg) | ![The rules for your saves](docs/media/save-rules.jpg) |
 
-**Find a part and mark it as a favorite**
+**The menu**
 
 ![A clip of the menu](docs/media/clip-menu.webp)
+
+The menu design is by DeraFPV, the creator of [LeonidaFPV](https://github.com/0x-denzel/LeonidaFPV).
 
 **Jump from part to part in a mission**
 
@@ -55,6 +59,7 @@ The recap picture and text are blurred here. In the game you see them. They come
   > [!IMPORTANT]
   > Save by hand each time that you start the game, before your first replay. That save shows the mod which saves folder your game uses. Without it, the mod cannot be certain, so it starts no replay. The name of your runner does not matter. Saves of other runners on your PC stay out of the backup.
 - [ViceHook](https://github.com/0x000NULL/vicehook/releases/latest) 0.9.0 or later.
+  With 0.15.0 or later, the menu has its own letters. With an older one, it uses a font of Windows.
 - The story mode, and a manual save.
 
 ## Install
@@ -111,7 +116,7 @@ powershell -ExecutionPolicy Bypass -File tools\get-lists.ps1 -Game "GAME" -Vicer
 4. Read the page and press **Enter** or **A**. Wait about 15 seconds. Do not pause during that time.
 5. Wait until the message on the screen is gone. Then go to the dot and start the mission as usual. You can land 40 m or more from it, because the game locks a mission when you arrive too close. If the mission needs your partner, the mod calls them with the "Meet Up" of the game. Wait until they arrive.
 6. When you are done, **load your manual save**.
-7. Wait about a minute for the message "The autosave is your real story again".
+7. Wait about a minute for the message "The autosave is your real story again". Do not quit the game before that. A message at the top reminds you.
 
 During a replay, you see REPLAY MODE on the screen. Press F5 in the mission to go to another part.
 
@@ -165,11 +170,12 @@ Your saves are in a folder that ends with `data\7952987A\saves`. To find it, pas
 | Move | Up, Down | D-pad up, down |
 | Change the tab | Q, E | LB, RB |
 | Select | Enter | A |
-| Back | Backspace | B |
-| Missions: show or hide the recap | Left, Right | D-pad left, right |
+| Back, close | Esc or Backspace | B |
 | Parts: add or remove a favorite | Left, Right | D-pad left, right |
 | Parts: give it a name | R | - |
 | Start page: change the replay method | Left, Right | D-pad left, right |
+| Start page: add or remove a favorite | F | - |
+| Settings: change the corner of the replay text | Left, Right | D-pad left, right |
 
 ## Favorites and names
 
@@ -177,9 +183,9 @@ Your saves are in a folder that ends with `data\7952987A\saves`. To find it, pas
 
 **Names:** most parts have no name yet, and the menu shows "Part 7". Select a part, press **R**, and type a short name in your own words.
 
-**Share your names:** choose **Send scene names** at the end of the chapter list. Your browser opens a form on GitHub with everything filled in. Read it and press **Create**. I read each name before it goes into the list. The mod itself sends nothing.
+**Share your names:** choose **Send scene names** in the **Settings** tab. Your browser opens a form on GitHub with everything filled in. Read it and press **Create**. I read each name before it goes into the list. The mod itself sends nothing.
 
-**Get the newest names:** choose **Update scene names**, the last row of the chapter list. The mod gets the list of good names from GitHub, and you see them at once. It does this only when you choose it.
+**Get the newest names:** choose **Update scene names** in the **Settings** tab. The mod gets the list of good names from GitHub, and you see them at once. It does this only when you choose it.
 
 If a part that you named has another name in the new list or in the mod, you see both names and the mod asks you first. Names that you sent stay while they wait for the review, if the list has no name for that part yet.
 
@@ -257,6 +263,7 @@ You need the Visual Studio 2022 Build Tools. Run `tools\mission-replay\build.cmd
 
 This mod stands on the work of others:
 
+- **Menu design:** [DeraFPV](https://github.com/0x-denzel) (Chidera Okonkwo), the creator of [LeonidaFPV](https://github.com/0x-denzel/LeonidaFPV). The menu of this mod uses that design, with other colors. Thank you!
 - **[Ethan Aldrich](https://github.com/0x000NULL)** made [ViceHook](https://github.com/0x000NULL/vicehook), which loads this mod and does the story jump. He also added the list of all 266 missions to it for this mod, and described the save format in his [save editor](https://projects.ethanaldrich.net/gta6-save-editor).
 - **[vicerpf](https://github.com/0x000NULL/vicerpf)**, also by Ethan Aldrich, reads the game files. `Get lists.cmd` uses it to make the mission data, the story pictures and the recaps on your PC. Without it, the mod has no mission data.
 - **[letilav0](https://github.com/letilav0)** made [VISE](https://github.com/letilav0/VISE), with the first description of mission parts, and the menu that can show our page.

@@ -31,6 +31,12 @@ try {
     Copy-Item "$top\b\$b\app.skuza.vodka\saves" "$top\b\old\Vodka\saves" -Recurse
     & "$PSScriptRoot\restore-saves.ps1" -Backup old -Root "$top\b" -Yes | Out-Null
     Confirm-Save $known 'known' 'a backup of an older version still works'
+    New-Item -ItemType Directory "$top\other" | Out-Null
+    [IO.File]::WriteAllText("$top\other\file", 'stays')
+    [IO.File]::WriteAllText("$top\b\$b\NewRunner\from.txt", "$top\other")
+    $refused = try { & "$PSScriptRoot\restore-saves.ps1" -Backup $b -Runner NewRunner -Root "$top\b" -Yes | Out-Null; $false } catch { "$_" -like 'This is not a saves folder*' }
+    if (-not $refused -or -not (Test-Path "$top\other\file")) { throw 'FAIL  a folder that is not a saves folder' }
+    Write-Host 'ok    a folder that is not a saves folder is refused'
 } finally {
     $env:APPDATA, $env:LOCALAPPDATA = $before
     Remove-Item $top -Recurse -Force -ErrorAction SilentlyContinue
