@@ -391,8 +391,8 @@ static const Stages* onlyScript(const std::vector<Stages>& all, const std::set<u
 }
 
 // The text block of the replay: its lines start at the same x. WIDTH is an estimate, because ViceHook cannot measure text.
-enum Corner { TOP_RIGHT, TOP_LEFT, BOTTOM_LEFT, BOTTOM_RIGHT, CORNERS };
-static const char* const kCornerNames[CORNERS] = {"top right", "top left", "bottom left", "bottom right"};
+enum Corner { TOP_RIGHT, TOP_LEFT, BOTTOM_LEFT, BOTTOM_RIGHT, HIDDEN, CORNERS };  // HIDDEN: no text at all
+static const char* const kCornerNames[CORNERS] = {"top right", "top left", "bottom left", "bottom right", "hidden"};
 static int cornerOf(const std::string& name) {
     for (int i = 0; i < CORNERS; i++)
         if (name == kCornerNames[i]) return i;
@@ -559,7 +559,7 @@ int main(int argc, char** argv) {
         assert(leftOffers(offers, {0xA, 0xC}, {0xB}).size() == 1 && leftOffers(offers, {0xA}, {}).size() == 1 && leftOffers(offers, {}, {0xA}).empty());
         assert(leftPlaces(rows, {}, c1).size() == 2 && leftPlaces(rows, {5}, c1).size() == 1 && leftPlaces(rows, {4, 6}, c1).empty() && leftPlaces(rows, {}, [](uint32_t) { return 7u; }).empty());
     }
-    assert(cornerOf("bottom left") == BOTTOM_LEFT && cornerOf("") == TOP_RIGHT);
+    assert(cornerOf("bottom left") == BOTTOM_LEFT && cornerOf("hidden") == HIDDEN && cornerOf("") == TOP_RIGHT);
     assert(blockAt(TOP_RIGHT, 0.2f, 0.1f).x < 0.79f && blockAt(TOP_LEFT, 0.2f, 0.1f).x < 0.02f && blockAt(BOTTOM_LEFT, 0.2f, 0.1f).y < 0.71f);
     assert(askFor(stages, 0xF5C6C29F, 0).write == 0x33824F3B && askFor(stages, 0xF5C6C29F, 0).option == kSkip);
     assert(askFor(stages, 0xF5C6C29F, 1).write == 0xF5C6C29F && askFor(stages, 0xF5C6C29F, 1).option == kRetry);

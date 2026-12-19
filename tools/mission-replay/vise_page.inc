@@ -80,7 +80,7 @@ static bool vmAdd(const VmExt* e) {
     ok &= !e->registerAction(page, "Open the Mission & Moments Replay menu", "All missions and parts. It opens when you close this menu.", vmAction, user(V_MENU), &h);
     ok &= !e->registerAction(page, "Send scene names", "Opens a form in your browser with the names that you gave to parts.", vmAction, user(V_SEND), &h);
     ok &= !e->registerAction(page, "Update scene names", "Gets the newest names for parts from GitHub. The names that you typed stay.", vmAction, user(V_UPDATE), &h);
-    ok &= !e->registerList(page, "Replay text", "The corner of the REPLAY MODE text.", kCornerNames, CORNERS, g_corner, vmPress, user(V_CORNER), &g_vmCorner);
+    ok &= !e->registerList(page, "Replay text", "The corner of the REPLAY MODE text, or hidden.", kCornerNames, CORNERS, g_corner, vmPress, user(V_CORNER), &g_vmCorner);
     if (!ok) vmRemove();
     return ok;
 }

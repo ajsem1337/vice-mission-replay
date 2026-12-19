@@ -233,7 +233,7 @@ static MenuPage buildPage() {
             p.hints = {{ok, "SELECT"}, {tabs, "TABS"}, {back, "CLOSE"}};
             if (!p.sel) {
                 p.sub = "During a replay";
-                p.text = "The small REPLAY MODE text shows the mission, the part and the rules for your saves. Choose its corner.";
+                p.text = "The small REPLAY MODE text shows the mission, the part and the rules for your saves. Choose its corner, or hide it.";
                 p.hints.insert(p.hints.begin() + 1, {"< >", "CHANGE"});
             } else {
                 const bool update = p.sel == updateRow();
@@ -493,6 +493,7 @@ static void drawBanner(const std::string& title, const std::string& text, Tone t
 
 // In a replay: some small, half clear lines with the same left edge, in the corner that the player chose.
 static void drawStatus() {
+    if (g_corner == HIDDEN) return;
     struct Line { std::string text; Ink ink; float size; uint32_t color; };
     const std::string stage = g_want ? "going to " + (stageIndex(g_moments, g_want) >= 0 ? stageLabel(g_moments, stageIndex(g_moments, g_want)) : std::string("the part")) : stageText();
     std::vector<Line> lines{{g_now.title + (stage.empty() ? "" : ": " + stage), SEMIBOLD, 20, faint(0.8f)}};
