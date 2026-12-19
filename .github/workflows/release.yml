@@ -1,0 +1,28 @@
+name: Release
+on:
+  push:
+    tags: ['v*-pengvin.*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+  draft:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mission-replay-pengvin
+          path: dist
+      - name: Verify tag and package
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' pengvin/mod.toml)"
+          cd dist && sha256sum -c SHA256SUMS
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/mission-replay-pengvin.zip dist/SHA256SUMS --verify-tag --draft --title "Mission & Moments Replay ${GITHUB_REF_NAME#v}" --notes "See the [changelog](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md)."

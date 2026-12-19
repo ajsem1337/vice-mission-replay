@@ -1,0 +1,1296 @@
+// Story flow: the story is a graph of nodes run by game script (shared program 0x08D17348). Its runner applies node
+// events on its tick: posting {node, kind 0, output port} completes an active node and fires that output, which is
+// what a mission does when it ends. Above the runner sits the flow controller, which stops and starts the flow and
+// runs the game's own flow jump (plan a path to target nodes and play it, over many frames). Layouts and offsets are
+// for build 1.0.2.1 only; they come from decoding the script programs (story000_script.rpf) and the VM (notes in
+// gta6-save-editor research/pso: findings/jumpcall.md and jumpruntime.md for the controller). Run in game on
+// 2026-12-02 except "flow arm" ("flow jump" verified live on 2026-12-12 under VODKA 0.6.1, issue #20: jumping
+// triggers real SARC0015 autosaves of the jumped chapter state, and jumping out of an active mission does not
+// cleanly tear down the running mission script, so jump from free roam). "flow" reports before it acts.
+//   flow                    status: program, runner, active node count
+//   flow active [N]         the first N active node ids
+//   flow finished [N]       the first N ids in the flow state's finished dictionary
+//   flow node NODE          an active node's entry: its value object, the object's type, its first 8 qwords
+//   flow post NODE PORT [KIND]   PostNodeEvent on the runner (refused unless NODE is active)
+//   flow guid NODE          an active content node's content GUID and, for the chain to chapter 2, its name hash
+//   flow pass NODE [CODE]   deliver content result CODE (default 0) to an active content node, as a mission end does
+//                           (findings/resultcall.md), plus the Discovery bit and stats-bus messages of a pass
+//   flow arm NODE... [code=N]   pass each node (as "flow pass") on the first frame it is active and waiting for its
+//                           result while the runner ticks: before a mission that starts by itself can start
+//   flow arm | flow arm clear   list / drop the armed nodes
+//   flow ctl                the controller: busy byte, IsRunning, the flow API's current context
+//   flow stop | flow start  StopFlow / StartFlow
+//   flow jump NODE [NODE...] [flags=N] [restart=0|1] [timeout=FRAMES]   StopFlow, then the game's jump to those
+//                           nodes (flags 30, restart 1, timeout 18000 by default); flowTick reports how it ended,
+//                           with what the job waits on every 600 frames while it runs (findings/ticker.md, instance.md).
+//                           Triggers real autosaves (back up saves first); jump from free roam, not mid-mission.
+// Ported to PengVIn's native mod ABI from ViceHook 0.22.0 src/flow.cpp (e3ab839), MIT, (c) 2026 Ethan Aldrich. The logic
+// and the layouts are ViceHook's; what differs is below in "The host": guarded reads, the Win64 calls into the title,
+// and that every command which runs the game's script VM runs on the story's script thread (a script observer), because
+// the thread PengVIn ticks mods on is elected by how long it lives and need not be that one. Left out: phone apps,
+// awards, other threads' statics.
+#include "flow.h"
+
+#include <strings.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using DWORD = uint32_t;
+
+namespace {
+
+constexpr uint32_t kLib = 0x08D17348;                     // shared runtime program (file 973ba46b8bfc304b)
+constexpr uint32_t kRunnerType = 15749, kStateType = 19552, kProviderType = 14843;  // its type indexes
+constexpr uint32_t kPostNodeEvent = 0x6E49F6;             // runner method PostNodeEvent(NodeEvent), code offset
+// The engine's script_call, the VM's newobj helper and the GC heap globals (pointers to the 16 MB old / 2 MB young
+// spaces) are found by pattern (patterns.cpp): flow is off without them.
+constexpr uint64_t kYoungSize = 0x200000;                 // the VM's newobj helper takes [young, young+0x1FFFFF] as young
+constexpr uint64_t kHeaderMask = 0x00FFFFFFFFFFFFFFull;   // object header: type record, high byte = GC bits
+// Type record (0x88 bytes, re-vm/NOTES.md): +0x10 identity hash, +0x1C index in its program, +0x34 generic
+// definition, +0x50 its program (the VM's callvirt resolver reads it so at 0x53F351E), +0x6C i32, negative when the
+// VM substitutes another record (jumpruntime.md (c)).
+constexpr uint32_t kRecHash = 0x10, kRecIndex = 0x1C, kRecGeneric = 0x34, kRecProgram = 0x50, kRecFlags = 0x6C;
+constexpr uint32_t kDictionary = 0x8000004A;              // generic definition token of Dictionary`2 (NOTES.md)
+constexpr uint32_t kRunnerContext = 8;                    // runner VM +0: the FlowContext (runner.md 1)
+// Runner object +0x20: 1 while the runner ticks, 0 while the game holds it (seen live 2026-12-02: 0 for as long as a
+// mission was in progress, events posted then were not applied; StartFlow put it back to 1). Its writer is not decoded.
+constexpr uint32_t kRunnerTicking = 0x20;
+constexpr uint32_t kActive = 0x18, kFinished = 0x20;      // FlowContext VM +16 / +24 dictionaries (runner.md 1)
+// Flow controller 08d17348:T17881 (jumpcall.md 1, fields from its ctor f_6f7ad4): +8 flow API (T3830), +16 runner,
+// +32 state store (17ca1d94:T3869 for the story), +56 busy while a jump runs, +57 and +58 two flags (VM +49, +50).
+constexpr uint32_t kCtlType = 17881, kApiType = 3830, kStoryProgram = 0x17CA1D94, kStoreType = 3869;
+constexpr uint32_t kCtlApi = 8, kCtlRunner = 16, kCtlStore = 32, kCtlBusy = 56;
+constexpr uint32_t kApiContext = 56;                      // T3830 VM +48: current FlowContext (set by f_bbd88)
+// Controller methods, vtable v4 / v5 / v6 / v12 of T17881 (jumpcall.md 1); argc 1 {controller} except Jump.
+constexpr uint32_t kStartFlow = 0x38B381, kStopFlow = 0x38B3B8, kIsRunning = 0x38B3ED;
+constexpr uint32_t kJump = 0x7BC90E;                      // Jump(controller, ISet<int>, flags, token, restart) -> Task
+constexpr uint64_t kNoToken = 0;                          // CancellationToken.None is the cell 0 (jumpruntime.md (a))
+// The target set, built as the objective-jump step does it (17ca1d94 f_1e0b26, jumpcall.md 5): type T8699 of the
+// collections program 0xB6CB0CEB (an import of 08d17348), allocated with the VM's newobj helper.
+constexpr uint32_t kCollections = 0xB6CB0CEB, kSetType = 8699;
+constexpr uint64_t kSetTypeHash = 0xCA428A12394DDACCull;  // T8699's identity hash in its program file
+constexpr uint32_t kComparer = 0x3426C;                   // f_3426c: a new EqualityComparer<int>, argc 0
+constexpr uint32_t kSetAdd = 0x1EFC10;                    // T8699.v13 Add(set, int) -> bool
+// The VM heap is the game TLS block +0x1470 (newobj's allocator reads it so at 0x5369279); its +0x3978 counts the
+// collections (incremented before every one, 0x3E1B20D / 0x3E1B347, the only way into the young collection).
+constexpr uint32_t kTlsHeap = 0x1470, kHeapCollections = 0x3978;
+constexpr uint8_t kThreadDone = 2;  // thread state when script_call's function returned: only then it copies results
+constexpr DWORD kNoResult = 1;      // scriptCall: the function did not return, so no result cells
+constexpr DWORD kNotCalled = 3;     // scriptCall: nothing ran
+constexpr DWORD kVmSuspect = 2;     // scriptCall: refused, an earlier script_call faulted
+// What a running jump waits on (ticker.md 1, instance.md 2; read only, for flowTick's progress lines). The applier
+// 08d17348:T3813: VM +0 RequiresUpdate (the native host task calls its Update each frame while it is 1), VM +32 the
+// job (Update f_628E2A). The content-instance service T7817: VM +0 dirty, +16 store (T11823, VM +28 = loaded),
+// +24 queue of lookups (count at its VM +16), +56 lookups in flight, +60 disposed (pump f_666138).
+constexpr uint32_t kApplierType = 3813, kApplierRequiresUpdate = 8, kApplierJob = 40;
+constexpr uint32_t kServiceType = 7817, kContentStoreType = 11823;
+constexpr uint32_t kServiceDirty = 8, kServiceStore = 24, kServiceQueue = 32, kQueueCount = 24, kServiceInFlight = 64,
+                   kServiceDisposed = 68, kStoreReady = 36;
+constexpr uint64_t kReportEvery = 600;  // frames between flowTick's lines while a jump is busy
+// A node's behaviour (resultcall.md 2): runner -> binder 08d17348:T20563 {+8 runner, +16 executor T12027} ->
+// executor +0x28 (VM +32) Dictionary<int node, T1558 {+0 descriptor T15850 (+8 node id), +8 behaviour, ...}>.
+constexpr uint32_t kBinderType = 20563, kExecutorType = 12027, kDescType = 15850, kDeferredType = 22700;
+constexpr uint32_t kBinderRunner = 8, kBinderExecutor = 16, kExecBehaviours = 0x28, kDescNode = 8;
+// Dictionary`2 as the VM's FindEntry reads it (x86 0x524F840): the entry's key offset is the u8 at dictionary +0x29,
+// its value offset the u16 at +0x2C.
+constexpr uint32_t kDictKeyAt = 0x29, kDictValueAt = 0x2C;
+// A content node's behaviour 17ca1d94:T4883 (resultcall.md 2, object offsets): +0x08 node id, +0x10 the pending
+// Deferred T22700 (its +0x10 = the executor's delegate that posts the port), +0x50 completion listeners, +0x58 the
+// content GUID (16 bytes), +0x70 the node's data object (its class = the node type), +0x78 stored result (0 = none),
+// +0x7E 1 while it listens for its content's result.
+constexpr uint32_t kBehaviourType = 4883;
+constexpr uint64_t kBehaviourHash = 0xC9B96DA99E566EC4ull;
+constexpr uint32_t kBehNode = 0x08, kBehDeferred = 0x10, kBehListeners = 0x50, kBehGuid = 0x58, kBehData = 0x70,
+                   kBehResult = 0x78, kBehListening = 0x7E, kDeferredSink = 0x10;
+// The content's own result handler 17ca1d94 f_14823C(behaviour, T10152 {i32 code, a, b} in 2 cells), no result: content
+// off, result stored, tokens, port post (queued like "flow post"), completion listeners (resultcall.md 1). Its call
+// tree also runs code of gamemodes.story000 0x0E8E47D1, whose statics only the story thread has (resultcall.md 5).
+constexpr uint32_t kResultHandler = 0x14823C, kStoryModes = 0x0E8E47D1;
+// Node data class (17ca1d94 type index) -> node type and the highest result code its port switch takes (f_1478E4,
+// resultcall.md 3). A higher code stores a result but posts no port: the node would stay active for good.
+struct ContentType { uint32_t type, node; uint64_t maxCode; };
+constexpr ContentType kContentTypes[] = {
+    {1316, 0x35D4C724, 0}, {2293, 0x5CCD7730, 1}, {537, 0x16A2BA4B, 2}, {1430, 0x3A48571F, 3}, {4424, 0xB5DACFE6, 4}};
+constexpr uint32_t kCompletedType = 1316, kCompleted = 0x362E5B2F;  // T1316 posts "completed" for code 0
+constexpr uint32_t kOptionPorts[] = {0xBC3BAA01, 0xCE764E76, 0x35749C75, 0x46DD3F46, 0xF9C1A50C};  // option1..5
+// What a pass writes beside the handler, done as the game's jump does (17ca1d94 f_124BBA, resultcall.md 4), C = the
+// content name hash: Discovery F704(C, 7), stats bus B348(C), and one frame later D247(C, 1, 0).
+constexpr uint64_t kDiscovery = 0xF7049FB4CE6EA969ull, kStatsPass = 0xB3482A05B38622A2ull,
+                   kStatsResult = 0xD247C0815238CA93ull;
+
+// Content name hash (= joaat of the mission id) of the story-chain nodes, from the content database
+// (resultcall_check.py). shortcut: only the Lab Fees -> mtl_wake chain; read the content DB at run time (T13046.s0,
+// not worked out) when other nodes need the Discovery / stats extras.
+uint32_t contentName(uint32_t node) {
+    static const uint32_t t[][2] = {
+        {0xBE16EF50, 0x5AE70594}, {0x3A0F4AB6, 0xC8513199}, {0x8D1D5CB9, 0x21D03E4F}, {0x2BDCBCCF, 0x2F494854},
+        {0xCF59487D, 0x617A1865}, {0x82F71C77, 0xE5A812FE}, {0x76020812, 0x7E930962}, {0x286E9662, 0x07560ABE},
+        {0x018E507B, 0x3AA96629}, {0xEA7EAE22, 0xFE5BFE97}, {0xCD5BE500, 0xA4F1724D}, {0x9958F01A, 0x69342474},
+        {0x8A13EAEB, 0x30F17E42}, {0xC0247E09, 0x10BE4C94}, {0x25012A4D, 0x420623AF}, {0xC86B8CD3, 0xBBBBEBF6},
+        {0x57992DCC, 0xC943252B}, {0x9FD70CAD, 0x1A05C1AB}, {0x553AED00, 0xF59BC26A},
+        {0xA03CE927, 0x3C9B93B4}};  // the last one: mtl_wake, the first chapter 2 mission (ch2entry.md)
+    for (auto& e : t)
+        if (e[0] == node) return e[1];
+    return 0;
+}
+
+// ---- The host ------------------------------------------------------------------------------------------------------
+
+const pengvin_host_api_t* g_host;
+std::atomic<vhflow::LogFn> g_log{nullptr};
+constexpr uint32_t kBuild1021 = 1794606036;  // the title's PE timestamp: the one build whose programs these layouts are of
+
+[[gnu::format(printf, 1, 2)]] void vhLog(const char* fmt, ...) {
+    char b[2048];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(b, sizeof(b), fmt, a);
+    va_end(a);
+    if (const auto log = g_log.load()) log(b);
+}
+void consolePrint(const std::string&) {}  // every caller logs the same line
+
+bool storyLayoutKnown() { return g_host && g_host->title_timestamp == kBuild1021; }
+bool readable(uint64_t p, size_t n) { return p >= 0x10000 && p + n >= p && g_host->memory.is_readable(p, n); }
+bool rd(uint64_t p, void* out, size_t n) {
+    return p >= 0x10000 && p + n >= p && g_host->memory.read(p, static_cast<uint8_t*>(out), n);
+}
+bool wr(uint64_t p, const void* v, size_t n) {
+    return p >= 0x10000 && p + n >= p && g_host->memory.write(p, static_cast<const uint8_t*>(v), n);
+}
+
+// Found by pattern, as ViceHook's patterns.cpp does (the same bytes): each must match exactly once in the title.
+enum EnginePattern { P_SCRIPT_CALL, P_NEWOBJ, P_YOUNG_SPACE, P_OLD_SPACE, P_COUNT };
+struct PatternDef { const char* name; const char* bytes; int disp; };  // disp: where the rel32 of a global is, -1: code
+constexpr PatternDef kPatterns[P_COUNT] = {
+    {"script_call", "41 57 41 56 41 54 56 57 55 53 48 83 EC 30 48 8B 41 08 48 89 CE ? ? ? ? ? ? ? ? ? 4C 89 CB 44 89 C5 49 89 D6 44 8B B8 48 03 00 00", -1},
+    {"newobj", "56 57 53 48 83 EC 30 48 8D 5C 24 28 48 89 CE 48 89 D7 48 89 D1 4C 8D 44 24 20", -1},
+    {"young_space", "48 8B 05 ? ? ? ? 48 89 1E 48 8D 88 FF FF 1F 00 48 39 D8 0F 96 C0 48 39 D9 0F 93 C1 20 C1 80 F9 01 75 ? 48 2B 35 ? ? ? ?", 3},
+    {"old_space", "48 8B 05 ? ? ? ? 48 89 1E 48 8D 88 FF FF 1F 00 48 39 D8 0F 96 C0 48 39 D9 0F 93 C1 20 C1 80 F9 01 75 ? 48 2B 35 ? ? ? ?", 39},
+};
+uint64_t g_found[P_COUNT];
+int g_matches[P_COUNT];
+uint64_t pattern(EnginePattern p) { return g_found[p]; }
+std::string patternNeed(std::initializer_list<EnginePattern> need) {
+    std::string off;
+    for (EnginePattern p : need)
+        if (!g_found[p])
+            off += (off.empty() ? "off: " : ", ") + std::string(kPatterns[p].name) + " matched " + std::to_string(g_matches[p]) + " times";
+    return off;
+}
+
+// MEMORY_BASIC_INFORMATION. The ABI has no query of regions, so this asks the function the title itself imports.
+struct MemoryInfo {
+    uint64_t baseAddress, allocationBase;
+    uint32_t allocationProtect, partition;
+    uint64_t regionSize;
+    uint32_t state, protect, type, pad;
+};
+static_assert(sizeof(MemoryInfo) == 48);
+constexpr uint32_t kMemCommit = 0x1000, kPageReadWrite = 4, kPageExecuteReadWrite = 0x40;
+uint64_t g_virtualQueryEx;
+bool query(uint64_t p, MemoryInfo* mi) {
+    const uint64_t cells[4] = {~0ull, p, reinterpret_cast<uint64_t>(mi), sizeof(*mi)};
+    uint64_t got = 0;
+    return g_virtualQueryEx && g_host->memory.call_win64(g_virtualQueryEx, cells, 4, &got, nullptr) && got == sizeof(*mi);
+}
+
+uint64_t q64(uint64_t p) { uint64_t v = 0; rd(p, &v, 8); return v; }
+uint32_t q32(uint64_t p) { uint32_t v = 0; rd(p, &v, 4); return v; }
+uint8_t q8(uint64_t p) { uint8_t v = 0; rd(p, &v, 1); return v; }
+
+// The current script thread, as the VM keeps it: game TLS block + 0x1478.
+uint64_t scriptThread(uint64_t* tls = nullptr) {
+    uint64_t block = g_host->memory.title_tls_block(), th = block ? q64(block + 0x1478) : 0;
+    if (!th || !readable(th + 0x20, 8)) return 0;
+    if (tls) *tls = block;
+    return th;
+}
+
+uint64_t g_lib;  // the shared program, as a thread that imports it last named it (libProgram)
+
+// The shared program, from the thread's root program's imports (24-byte entries: +0 program, +8 name hash).
+uint64_t libProgram(uint64_t thread, bool strict) {
+    uint64_t root = q64(thread + 0x20), tab = q64(root + 0x148);
+    uint32_t n = q32(root + 0x144);
+    for (uint32_t i = 0; tab && i < n && i < 512; i++)
+        if (q32(tab + i * 24ull + 8) == kLib) return g_lib = q64(tab + i * 24ull);
+    // The current thread doesn't import it: for reads, the one another thread named, while it still carries its name
+    return !strict && g_lib && q32(g_lib + 0x10) == kLib ? g_lib : 0;
+}
+
+// Program NAME from PROG's imports, if the program found there carries that name hash itself.
+uint64_t importOf(uint64_t prog, uint32_t name) {
+    uint64_t tab = q64(prog + 0x148);
+    for (uint32_t i = 0, n = q32(prog + 0x144); tab && i < n && i < 512; i++)
+        if (q32(tab + i * 24ull + 8) == name) {
+            uint64_t p = q64(tab + i * 24ull);
+            return q32(p + 0x10) == name ? p : 0;
+        }
+    return 0;
+}
+
+uint64_t typeRecord(uint64_t prog, uint32_t t) {
+    uint64_t types = q64(prog + 0x30);
+    return types ? types + 0x88ull * t : 0;
+}
+
+bool is(uint64_t obj, uint64_t rec) { return obj && (q64(obj) & kHeaderMask) == rec; }
+
+// "PROGRAM:T<index>" of an object's type when its record is where its own program says, else "".
+std::string typeOf(uint64_t obj) {
+    uint64_t rec = q64(obj) & kHeaderMask, prog = q64(rec + kRecProgram);
+    uint32_t idx = q32(rec + kRecIndex);
+    if (!rec || typeRecord(prog, idx) != rec) return "";
+    char b[32];
+    snprintf(b, sizeof(b), "%08X:T%u", q32(prog + 0x10), idx);
+    return b;
+}
+
+// A Dictionary`2 by its type: a resolvable record whose generic definition is Dictionary`2.
+bool dictionary(uint64_t d) { return !typeOf(d).empty() && q32((q64(d) & kHeaderMask) + kRecGeneric) == kDictionary; }
+
+// Long-lived objects the heap scan collects by header, each checked where it is used.
+constexpr uint32_t kScanned[] = {kCtlType, kBinderType, kServiceType, kApplierType};
+enum { kCtls, kBinders, kServices, kAppliers, kScanCount };
+
+struct Flow {
+    uint64_t thread = 0, tls = 0, prog = 0, runner = 0, state = 0;  // tls: the game TLS block of thread
+    uint64_t rec[3] = {};                               // runner, state, provider
+    std::vector<std::pair<uint64_t, uint64_t>> found;  // every {runner, state}: more than one flow can run at once
+    std::vector<uint64_t> objs[kScanCount];            // objects with the header of kScanned[i], not yet checked
+    std::string why;
+};
+
+// fn(address, header) for every 8-byte word of each GC heap's committed read-write regions (the spaces grow in
+// chunks), at most 1 GB in all.
+template <typename F>
+void scanHeaps(F&& fn) {
+    static std::vector<uint64_t> buf;
+    uint64_t budget = 1ull << 30;
+    for (EnginePattern g : {P_OLD_SPACE, P_YOUNG_SPACE}) {
+        uint64_t p = q64(pattern(g));  // 0 when not found: the space is skipped
+        MemoryInfo mi;
+        if (!p || !query(p, &mi)) continue;
+        const uint64_t alloc = mi.allocationBase;
+        for (uint64_t q = alloc; query(q, &mi) && mi.allocationBase == alloc && mi.regionSize && budget; q += mi.regionSize) {
+            if (mi.state != kMemCommit || !(mi.protect & (kPageReadWrite | kPageExecuteReadWrite))) continue;
+            uint64_t lo = q, n = std::min<uint64_t>(mi.regionSize, budget);
+            budget -= n;
+            buf.resize(n / 8);
+            if (!rd(lo, buf.data(), n)) continue;
+            for (size_t i = 0; i < buf.size(); i++) fn(lo + i * 8, buf[i] & kHeaderMask);
+        }
+    }
+}
+
+// Scans the heaps for an object of the runner type whose state and provider check out.
+Flow findFlow() {
+    Flow f;
+    if (!storyLayoutKnown()) return f.why = "flow does not know this game build's programs", f;  // their layout
+    if (std::string off = patternNeed({P_SCRIPT_CALL, P_OLD_SPACE, P_YOUNG_SPACE}); !off.empty())
+        return f.why = "flow is " + off, f;
+    f.thread = scriptThread(&f.tls);
+    if (!f.thread) return f.why = "no script thread here", f;
+    f.prog = libProgram(f.thread, false);
+    if (!f.prog) {
+        char b[160];
+        snprintf(b, sizeof(b), "program 0x08D17348 not found from script thread 0x%llX (root program 0x%llX, name 0x%08X)",
+                 static_cast<unsigned long long>(f.thread), static_cast<unsigned long long>(q64(f.thread + 0x20)),
+                 q32(q64(f.thread + 0x20) + 0x10));
+        return f.why = b, f;
+    }
+    f.rec[0] = typeRecord(f.prog, kRunnerType), f.rec[1] = typeRecord(f.prog, kStateType);
+    f.rec[2] = typeRecord(f.prog, kProviderType);
+    uint64_t scan[kScanCount];
+    for (int k = 0; k < kScanCount; k++) scan[k] = typeRecord(f.prog, kScanned[k]);
+    scanHeaps([&](uint64_t obj, uint64_t h) {
+        for (int k = 0; k < kScanCount; k++)
+            if (scan[k] && h == scan[k] && std::find(f.objs[k].begin(), f.objs[k].end(), obj) == f.objs[k].end())
+                f.objs[k].push_back(obj);
+        if (h != f.rec[0]) return;
+        uint64_t st = q64(obj + 8);
+        if (is(st, f.rec[1]) && is(q64(st + 0x10), f.rec[2]) &&
+            std::find_if(f.found.begin(), f.found.end(), [&](auto& x) { return x.first == obj; }) == f.found.end())
+            f.found.push_back({obj, st});
+    });
+    if (f.found.empty()) return f.why = "no runner object in the script heaps", f;
+    return f;
+}
+
+// A dictionary of the flow state, {+0x10 entries array, +0x18 count, +0x24 free count}; the array keeps its element
+// size at +0x10 and data from +0x28; an entry is {i32 hash, i32 next, i32 key, ...}, with the ActiveNode* at +16 in
+// the active nodes' dictionary.
+struct Active { uint32_t node; uint64_t value; };
+std::vector<Active> entries(uint64_t dict) {
+    std::vector<Active> out;
+    uint64_t arr = q64(dict + 0x10);
+    int32_t count = static_cast<int32_t>(q32(dict + 0x18));
+    uint32_t esz = q32(arr + 0x10);
+    if (!dict || !arr || count <= 0 || count > 100000 || esz < 16 || esz > 64) return out;
+    for (int32_t i = 0; i < count; i++) {
+        uint64_t e = arr + 0x28 + static_cast<uint64_t>(i) * esz;
+        if (static_cast<int32_t>(q32(e)) < 0) continue;  // a free slot
+        out.push_back({q32(e + 8), esz >= 24 ? q64(e + 16) : 0});
+    }
+    return out;
+}
+std::vector<Active> activeNodes(const Flow& f) { return entries(q64(f.state + kActive)); }
+
+struct FnRef { uint32_t offset, pad; uint64_t program; };
+// script_call runs the VM only while the thread's state byte (+0x10) is 1. This runs inside a game script's own
+// native call, so the byte is put back afterwards for the script that is mid-run. script_call copies retc result
+// cells to ret only when the function returned (state 2 after the run, 0x3DE206B); the run loop writes state 2 on
+// every normal return whatever retc is (0x3DE7D62), so this says kNoResult when it did not.
+// A fault inside script_call leaves the VM thread's frame, stack top, call depth (+0x48 / +0x50 / +0x60 / +0x90) and
+// TLS+0x1478 as they were mid-call (restored only on its normal return, 0x3DE1FE2..0x3DE205B); that can't be undone
+// from here, so only the state byte is put back and every later call is refused (g_vmSuspect). A function that did
+// not return (a native changed the state, 0x3DE6E6D) leaves its frame pushed the same way.
+bool g_vmSuspect = false;
+DWORD scriptCall(uint64_t thread, FnRef* fn, uint32_t argc, const uint64_t* args, uint64_t* ret = nullptr,
+                 uint32_t retc = 0) {
+    if (g_vmSuspect) return kVmSuspect;
+    uint64_t own[4] = {};
+    uint8_t was = 0;
+    const uint8_t run = 1;
+    const uint64_t at = pattern(P_SCRIPT_CALL);
+    if (!at || !rd(thread + 0x10, &was, 1) || !wr(thread + 0x10, &run, 1)) return kNotCalled;
+    const uint64_t cells[6] = {thread, reinterpret_cast<uint64_t>(fn), argc, reinterpret_cast<uint64_t>(args),
+                               reinterpret_cast<uint64_t>(ret ? ret : own), ret ? retc : 0u};
+    uint32_t sig = 0;
+    const bool returned = g_host->memory.call_win64(at, cells, 6, nullptr, &sig);
+    const uint8_t done = q8(thread + 0x10);
+    wr(thread + 0x10, &was, 1);
+    if (returned && done == kThreadDone) return 0;
+    g_vmSuspect = true;
+    if (returned) {
+        vhLog("flow: script_call did not return (state %u): the script thread is suspect, every later flow call is "
+              "refused", done);
+        return kNoResult;
+    }
+    vhLog("flow: script_call faulted (signal %u): the script thread is suspect, every later flow call is refused", sig);
+    return 0x80000000u | sig;
+}
+
+// A new object of the type REC, made the way the VM's newobj does; 0 if the helper faulted, which may leave the heap
+// half-updated, so every later VM call is refused then.
+uint64_t newObj(uint64_t rec) {
+    uint64_t out = 0;
+    const uint64_t cells[2] = {reinterpret_cast<uint64_t>(&out), rec};
+    uint32_t sig = 0;
+    if (g_host->memory.call_win64(pattern(P_NEWOBJ), cells, 2, nullptr, &sig)) return out;
+    g_vmSuspect = true;
+    vhLog("flow: newobj faulted (signal %u): the script thread is suspect, every later flow call is refused", sig);
+    return 0;
+}
+
+std::string hex(uint64_t v) {
+    char b[24];
+    snprintf(b, sizeof(b), "0x%llX", static_cast<unsigned long long>(v));
+    return b;
+}
+
+// base 16 for node ids: the listings print them without 0x, and base 0 would read such a token as octal or decimal.
+bool num(const std::string& s, uint64_t& out, int base = 0) {
+    char* end = nullptr;
+    out = strtoull(s.c_str(), &end, base);
+    return end && !*end && !s.empty();
+}
+
+// "" when it returned, else why not.
+std::string native(uint64_t id, std::vector<uint64_t> args) {
+    uint64_t ret[4] = {};
+    vhLog("flow: native %016llX, %zu args", static_cast<unsigned long long>(id), args.size());
+    return g_host->natives.invoke(id, args.data(), args.size(), ret, 4) ? "" : "native " + hex(id) + " did not run";
+}
+
+// Calls the script function at OFF in PROG, with retc result cells in *ret if given (retc 0: only whether it
+// returned); "" when it ran and returned, else why not.
+std::string call(uint64_t thread, uint64_t prog, uint32_t off, std::vector<uint64_t> args, uint64_t* ret = nullptr,
+                 uint32_t retc = 1) {
+    vhLog("flow: calling 0x%X in %08X, %zu args", off, q32(prog + 0x10), args.size());
+    FnRef fn{off, 0, prog};
+    const DWORD x = scriptCall(thread, &fn, static_cast<uint32_t>(args.size()), args.data(), ret, ret ? retc : 0);
+    vhLog("flow: 0x%X -> %s, result 0x%llX", off, x ? "failed" : "ok", static_cast<unsigned long long>(ret ? *ret : 0));
+    if (!x) return "";
+    if (x == kNotCalled) return "script function " + hex(off) + " could not be called";
+    if (x == kVmSuspect) return "refused: an earlier script call faulted, the script thread is suspect (reload the game)";
+    return "script function " + hex(off) +
+           (x == kNoResult ? " did not return: the script thread is suspect (reload the game)" : " faulted " + hex(x));
+}
+
+// IsRunning: "true", "false", or why it couldn't be read.
+std::string running(uint64_t thread, uint64_t prog, uint64_t ctl) {
+    uint64_t r = 0;
+    std::string e = call(thread, prog, kIsRunning, {ctl}, &r);
+    return !e.empty() ? e : static_cast<uint8_t>(r) ? "true" : "false";
+}
+
+// The controller passes: its own type, the given runner at +16, the API type at +8, the story's state store at +32.
+// The store's program comes from its type record; it is checked by its name hash and by where the record sits.
+bool ctlOk(uint64_t prog, uint64_t ctl, uint64_t runner) {
+    uint64_t srec = q64(q64(ctl + kCtlStore)) & kHeaderMask, story = q64(srec + kRecProgram);
+    return q32(prog + 0x10) == kLib && is(ctl, typeRecord(prog, kCtlType)) && q64(ctl + kCtlRunner) == runner &&
+           is(runner, typeRecord(prog, kRunnerType)) && is(q64(ctl + kCtlApi), typeRecord(prog, kApiType)) &&
+           srec && q32(story + 0x10) == kStoryProgram && srec == typeRecord(story, kStoreType);
+}
+
+// A jump in progress, watched by flowTick. The controller and runner are long-lived objects found by the heap scan,
+// re-checked by their headers on every frame; no pointer to the target set or the returned task is kept.
+struct PendingJump {
+    bool on;
+    uint64_t prog, ctl, runner, ctxBefore;
+    size_t activeBefore;
+    uint64_t timeout, polls, applier, service, restart;
+} g_jump;
+
+using Lines = std::vector<std::pair<std::string, bool>>;
+
+// The applier's and the content-instance service's state, each re-checked by its header first. No manual tick and
+// no fade (ticker.md 3, instance.md 5): the game's native host task calls the applier's Update every frame, and
+// without a fade each content lookup waits for the next update of the service instead of completing at once.
+// Open: who updates that service each frame is not pinned, and the fade-out / fade-in natives are not identified;
+// these lines show which of the two a stalled jump waits on.
+std::string jobState(uint64_t prog, uint64_t applier, uint64_t service) {
+    std::string s = is(applier, typeRecord(prog, kApplierType))
+                        ? "applier RequiresUpdate " + std::to_string(q8(applier + kApplierRequiresUpdate)) + " job " +
+                              hex(q64(applier + kApplierJob))
+                        : "applier not found";
+    if (!is(service, typeRecord(prog, kServiceType))) return s + "; content service not found";
+    uint64_t store = q64(service + kServiceStore);
+    return s + "; content service dirty " + std::to_string(q8(service + kServiceDirty)) + " queued " +
+           std::to_string(static_cast<int32_t>(q32(q64(service + kServiceQueue) + kQueueCount))) + " in flight " +
+           std::to_string(static_cast<int32_t>(q32(service + kServiceInFlight))) + " disposed " +
+           std::to_string(q8(service + kServiceDisposed)) + " store loaded " +
+           (is(store, typeRecord(prog, kContentStoreType)) ? std::to_string(q8(store + kStoreReady)) : "?");
+}
+
+// The thread's root program imports the story programs (17ca1d94 and gamemodes.story000): only the story thread has
+// their statics, which the jump's and the result handler's call trees use (resultcall.md 5, ticker.md 3).
+std::string storyThread(const Flow& f) {
+    uint64_t root = q64(f.thread + 0x20);
+    if (importOf(root, kStoryProgram) && importOf(root, kStoryModes)) return "";
+    char b[160];
+    snprintf(b, sizeof(b), "the current script thread (root program %08X) doesn't import 17CA1D94 and 0E8E47D1: not "
+             "the story thread, refused", q32(root + 0x10));
+    return b;
+}
+
+// StopFlow, the target set, Jump: all inside this one call, so the raw pointers to the new set and comparer never
+// outlive this frame. Anything failing after StopFlow calls StartFlow again.
+void startJump(const Flow& f, uint64_t ctl, const std::vector<uint64_t>& ids, uint64_t flags, uint64_t restart,
+               uint64_t timeout, Lines& out) {
+    auto say = [&](const std::string& s, bool ok) {
+        out.push_back({s, ok});
+        vhLog("flow jump: %s", s.c_str());
+    };
+    if (std::string off = patternNeed({P_NEWOBJ}); !off.empty()) return say("jump is " + off, false);
+    // The set's program, as 08d17348 imports it; the thread's root program must import the same one.
+    uint64_t coll = importOf(f.prog, kCollections), rec = typeRecord(coll, kSetType);
+    if (!coll || importOf(q64(f.thread + 0x20), kCollections) != coll || q64(rec + kRecHash) != kSetTypeHash)
+        return say("program 0xB6CB0CEB or its set type T8699 is not where expected: refused", false);
+    if (static_cast<int32_t>(q32(rec + kRecFlags)) < 0)
+        return say("the VM substitutes another type for the set type (record +0x6C < 0): refused", false);
+    if (q8(ctl + kCtlBusy)) return say("the controller is busy (a jump is running): refused", false);
+    if (std::string e = storyThread(f); !e.empty()) return say(e, false);
+    // The comparer, then the set, are held only here, where the GC can't see them: a collection would free or move
+    // them, so every step that can allocate is followed by a look at the heap's collection count.
+    uint64_t collections = q64(f.tls + kTlsHeap) + kHeapCollections;
+    if (!readable(collections, 8)) return say("the VM heap's collection count is not readable: refused", false);
+    uint64_t applier = f.objs[kAppliers].empty() ? 0 : f.objs[kAppliers][0];
+    uint64_t service = f.objs[kServices].size() == 1 ? f.objs[kServices][0] : 0;
+    uint64_t store = q64(service + kServiceStore);
+    // A store that isn't loaded holds every content lookup queued: the job would stall, controller busy, flow stopped
+    // (instance.md 4).
+    if (is(service, typeRecord(f.prog, kServiceType)) && is(store, typeRecord(f.prog, kContentStoreType)) &&
+        !q8(store + kStoreReady))
+        return say("the content store is not loaded: the jump would stall at its first content item; refused", false);
+    // shortcut: the first applier / the only service found by the heap scan, not the ones the controller reaches (a
+    // stale one is possible; read only), upgrade once that path is decoded.
+    say("before: " + jobState(f.prog, applier, service) + " (" + std::to_string(f.objs[kAppliers].size()) +
+            " appliers, " + std::to_string(f.objs[kServices].size()) + " content services found; shown: applier " +
+            hex(applier) + ", service " + hex(service) + ")",
+        true);
+    uint64_t ctxBefore = q64(f.runner + kRunnerContext);
+    size_t before = activeNodes(f).size();
+    auto fail = [&](const std::string& why) {
+        std::string e = call(f.thread, f.prog, kStartFlow, {ctl});
+        say(why + "; StartFlow " + (e.empty() ? "called, IsRunning " + running(f.thread, f.prog, ctl) : "failed: " + e),
+            false);
+    };
+    say("StopFlow", true);
+    std::string e = call(f.thread, f.prog, kStopFlow, {ctl}), r;
+    if (!e.empty()) return fail("StopFlow: " + e);
+    if ((r = running(f.thread, f.prog, ctl)) != "false") return fail("IsRunning is " + r + " after StopFlow");
+    uint64_t cmp = 0;
+    if (!(e = call(f.thread, coll, kComparer, {}, &cmp)).empty()) return fail("comparer: " + e);
+    const uint64_t gc0 = q64(collections);
+    const std::string gcRan = "a garbage collection ran while the set was built (the comparer or set may have moved)";
+    if (typeOf(cmp).empty()) return fail("the comparer " + hex(cmp) + " has no valid type");
+    uint64_t cmpHeader = q64(cmp) & kHeaderMask, young = q64(pattern(P_YOUNG_SPACE));
+    vhLog("flow jump: comparer %s %s, allocating the set", hex(cmp).c_str(), typeOf(cmp).c_str());
+    uint64_t set = newObj(rec);
+    // A fresh object is young; an old one would need the card mark the VM's own reference stores make.
+    if (!is(set, rec) || set < young || set - young >= kYoungSize) return fail("allocating the set gave " + hex(set));
+    if (q64(collections) != gc0) return fail(gcRan);
+    // The fields as f_1e0b26 0x1E0BD6..0x1E0BFE sets them: VM +16 comparer, +4 = 0, +0 = 0, +8 = -1, +12 = 0.
+    int32_t zero = 0, minus1 = -1;
+    if (!wr(set + 24, &cmp, 8) || !wr(set + 12, &zero, 4) || !wr(set + 8, &zero, 4) || !wr(set + 16, &minus1, 4) ||
+        !wr(set + 20, &zero, 4))
+        return fail("writing the set's fields failed");
+    for (uint64_t id : ids) {
+        uint64_t added = 0;
+        if (!(e = call(f.thread, coll, kSetAdd, {set, id}, &added)).empty()) return fail("Add " + hex(id) + ": " + e);
+        if (q64(collections) != gc0) return fail(gcRan);  // the set moved under Add: the next Add must not run on it
+    }
+    // shortcut: a collection started on another OS thread after the last count and before Jump copies its arguments
+    // would go unseen (not known whether the VM collects while a script is in a native); upgrade to a VM-visible slot
+    // if a live jump ever fails oddly after "Jump: set".
+    if (!is(set, rec) || q64(set + 24) != cmp || (q64(cmp) & kHeaderMask) != cmpHeader)
+        return fail("the set or its comparer changed while it was built (a GC?)");
+    say("Jump: set " + hex(set) + " with " + std::to_string(ids.size()) + " ids, flags " + std::to_string(flags) +
+            ", restart " + std::to_string(restart) + " (triggers real autosaves; jump from free roam)",
+        true);
+    uint64_t task = 0;
+    if (!(e = call(f.thread, f.prog, kJump, {ctl, set, flags, kNoToken, restart}, &task)).empty())
+        return fail("Jump: " + e);
+    g_jump = {true, f.prog, ctl, f.runner, ctxBefore, before, timeout, 0, applier, service, restart};
+    say("Jump returned task " + hex(task) + ", busy " + std::to_string(q8(ctl + kCtlBusy)) +
+            ": the outcome is reported when busy clears (watching up to " + std::to_string(timeout) + " frames)",
+        true);
+}
+
+// An active content node's behaviour and node type; beh 0 or type null with why when it isn't one.
+struct Content {
+    uint64_t beh = 0, story = 0;
+    const ContentType* type = nullptr;
+    std::string why;
+};
+Content contentOf(const Flow& f, uint32_t node) {
+    Content c;
+    uint64_t exec = 0;
+    int binders = 0;
+    for (uint64_t b : f.objs[kBinders])
+        if (q64(b + kBinderRunner) == f.runner && is(q64(b + kBinderExecutor), typeRecord(f.prog, kExecutorType)))
+            exec = q64(b + kBinderExecutor), binders++;
+    if (binders != 1)
+        return c.why = std::to_string(binders) + " binders (08D17348:T20563) of this runner check out, need 1", c;
+    uint64_t d = q64(exec + kExecBehaviours), arr = q64(d + 0x10);
+    int32_t count = static_cast<int32_t>(q32(d + 0x18));
+    uint32_t esz = q32(arr + 0x10), ko = q8(d + kDictKeyAt), vo = q32(d + kDictValueAt) & 0xFFFF;
+    if (!dictionary(d) || !arr || count <= 0 || count > 100000 || esz > 128 || ko < 8 || vo < ko + 4 || vo + 16 > esz)
+        return c.why = "the executor's node dictionary " + hex(d) + " does not look as expected (count " +
+                       std::to_string(count) + ", entry size " + std::to_string(esz) + ", key at +" +
+                       std::to_string(ko) + ", value at +" + std::to_string(vo) + ")",
+               c;
+    for (int32_t i = 0; i < count && !c.beh; i++) {
+        uint64_t e = arr + 0x28 + static_cast<uint64_t>(i) * esz, desc = q64(e + vo);
+        if (static_cast<int32_t>(q32(e)) < 0 || q32(e + ko) != node) continue;  // a free slot, another node
+        if (!is(desc, typeRecord(f.prog, kDescType)) || q32(desc + kDescNode) != node)
+            return c.why = "the executor's entry for this node has no matching descriptor", c;
+        c.beh = q64(e + vo + 8);
+    }
+    if (!c.beh) return c.why = "the executor has no behaviour for this node", c;
+    uint64_t rec = q64(c.beh) & kHeaderMask;
+    c.story = q64(rec + kRecProgram);
+    if (q32(c.story + 0x10) != kStoryProgram || typeRecord(c.story, kBehaviourType) != rec ||
+        q64(rec + kRecHash) != kBehaviourHash)
+        return c.why = "not a content node: its behaviour " + hex(c.beh) + " is " + typeOf(c.beh), c.beh = 0, c;
+    for (auto& t : kContentTypes)
+        if (is(q64(c.beh + kBehData), typeRecord(c.story, t.type))) c.type = &t;
+    if (!c.type)
+        c.why = "a content node of a type that takes no result (data " + typeOf(q64(c.beh + kBehData)) + ")";
+    return c;
+}
+
+// "content GUID <32 hex digits, memory = file order> name <hash> type <node type> ..." of a content behaviour.
+std::string describe(const Content& c, uint32_t node) {
+    uint8_t g[16] = {};
+    rd(c.beh + kBehGuid, g, sizeof(g));
+    std::string s = "node " + hex(node) + "  content GUID ";
+    for (uint8_t x : g) {
+        char b[4];
+        snprintf(b, sizeof(b), "%02X", x);
+        s += b;
+    }
+    uint32_t name = contentName(node);
+    s += name ? "  name " + hex(name) : "  name unknown (only the chain to chapter 2 is known)";
+    if (c.type) s += "  type " + hex(c.type->node) + " (codes 0.." + std::to_string(c.type->maxCode) + ")";
+    return s + "  behaviour " + hex(c.beh) + "  result " + std::to_string(q32(c.beh + kBehResult)) + "  listening " +
+           std::to_string(q8(c.beh + kBehListening)) + "  deferred " + hex(q64(c.beh + kBehDeferred));
+}
+
+// Content name hashes owed the stats-bus result D247 one frame after B348; true once a tick has passed.
+std::vector<std::pair<uint32_t, bool>> g_stats;
+
+// "flow pass": the content's own result handler on the node's behaviour, then the Discovery / stats extras. Every
+// check comes first; nothing is changed when one fails.
+// A pass on a running mission would switch its content off under its script; a mission in progress holds the
+// runner (+0x20 = 0), and every caller refuses then.
+void passResult(const Flow& f, uint32_t node, uint64_t code, Lines& out) {
+    auto say = [&](const std::string& s, bool ok) {
+        out.push_back({s, ok});
+        vhLog("flow pass: %s", s.c_str());
+    };
+    Content c = contentOf(f, node);
+    if (!c.beh) return say(c.why + ": refused, nothing done", false);
+    say(describe(c, node), true);
+    if (!c.type) return say(c.why + ": refused, nothing done", false);
+    if (code > c.type->maxCode)
+        return say("code " + std::to_string(code) + " is not valid for a " + hex(c.type->node) +
+                       " node: it would store a result and post no port; refused, nothing done", false);
+    uint64_t def = q64(c.beh + kBehDeferred);
+    if (q32(c.beh + kBehNode) != node || q32(c.beh + kBehResult) || q8(c.beh + kBehListening) != 1 ||
+        !(q64(c.beh + kBehGuid) | q64(c.beh + kBehGuid + 8)))
+        return say("the behaviour is not waiting for a result (node, result, listening or GUID): refused, nothing done",
+                   false);
+    if (!is(def, typeRecord(f.prog, kDeferredType)) || !q64(def + kDeferredSink))
+        return say("no pending Deferred with a subscriber: the port would not be posted; refused, nothing done", false);
+    if (std::string e = storyThread(f); !e.empty()) return say(e + ", nothing done", false);
+    if (importOf(q64(f.thread + 0x20), kStoryProgram) != c.story)
+        return say("the behaviour's program is not the 17CA1D94 this thread imports: refused, nothing done", false);
+    uint32_t port = c.type->type == kCompletedType ? kCompleted : kOptionPorts[code];
+    bool listeners = q64(c.beh + kBehListeners) != 0;
+    say("calling the result handler 0x14823C with code " + std::to_string(code) + " (port " + hex(port) + ")", true);
+    // T10152 {code, a 0, b 1}, the mission framework's default event (resultcall.md 1); only code is read. Nothing
+    // read before the call is used after it: the VM allocates inside it.
+    uint64_t returned = 0;
+    std::string e = call(f.thread, c.story, kResultHandler, {c.beh, code, 1}, &returned, 0);
+    if (!e.empty())
+        return say(e + ": how far it got is unknown; check with flow guid / flow active (no extras sent)", false);
+    say("the handler returned. By its code it switched the content off (if it was on), stored result " +
+            std::to_string(code + 1) + ", added the result tokens and queued port " + hex(port) +
+            " (applied on the runner's next tick: check with flow active); completion listeners: " +
+            (listeners ? "called (ScriptGameCompletion is written only if the content record is found; check the next "
+                         "save)"
+                       : "none on this behaviour"),
+        true);
+    uint32_t name = contentName(node);
+    if (!name) return say("not sent: Discovery bit and stats-bus messages (the content name hash is unknown)", false);
+    std::string d = native(kDiscovery, {name, 7}), s = native(kStatsPass, {name});
+    if (s.empty()) g_stats.push_back({name, false});
+    say("Discovery F704(" + hex(name) + ", 7) " + (d.empty() ? "sent" : d) + "; stats bus B348 " +
+            (s.empty() ? "sent, D247(" + hex(name) + ", 1, 0) follows next frame" : s + ", so no D247"),
+        d.empty() && s.empty());
+}
+
+// "flow arm": nodes to pass the moment they can be, checked on every frame by flowTick. The flow found when arming
+// is kept (runner, state, the scanned binders and controllers) and re-checked by its headers each frame, so no heap
+// scan runs per frame; the thread is the current one. Not kept across a load: arm again after loading a save.
+struct Armed { uint32_t node; uint64_t code; };
+std::vector<Armed> g_armed;
+Flow g_armFlow;
+
+// The kept flow, still valid for this frame (thread = the current one), or why not.
+std::string armFlowNow() {
+    Flow& f = g_armFlow;
+    if (q32(f.prog + 0x10) != kLib || !is(f.runner, f.rec[0])) return "the runner moved or is gone";
+    f.state = q64(f.runner + 8);
+    if (!is(f.state, f.rec[1])) return "the runner's state no longer checks out";
+    f.thread = scriptThread(&f.tls);
+    return "";
+}
+
+// One frame of "flow arm": passes each armed node that is active, listening, with a subscribed Deferred, while the
+// runner ticks, no jump is watched and the controller is idle; waits otherwise. Runs on the story thread only.
+void armTick() {
+    if (g_armed.empty()) return;
+    auto say = [](const std::string& s) {
+        consolePrint("flow arm: " + s);
+        vhLog("flow arm: %s", s.c_str());
+    };
+    if (g_vmSuspect) return g_armed.clear(), say("an earlier script call faulted: every armed node dropped");
+    if (std::string e = armFlowNow(); !e.empty()) return g_armed.clear(), say(e + ": every armed node dropped");
+    Flow& f = g_armFlow;
+    if (g_jump.on || !f.thread || !libProgram(f.thread, true) || !storyThread(f).empty() ||
+        !q8(f.runner + kRunnerTicking))
+        return;  // not now: try again next frame
+    for (uint64_t c : f.objs[kCtls])
+        if (ctlOk(f.prog, c, f.runner) && q8(c + kCtlBusy)) return;
+    std::vector<Active> act = activeNodes(f);
+    for (auto it = g_armed.begin(); it != g_armed.end();) {
+        uint32_t node = it->node;
+        if (std::none_of(act.begin(), act.end(), [&](const Active& x) { return x.node == node; })) {
+            ++it;
+            continue;
+        }
+        Content c = contentOf(f, node);
+        if (!c.beh || !c.type || it->code > c.type->maxCode) {  // active, but this pass can never be given
+            say("node " + hex(node) + ": " + (c.type ? "code " + std::to_string(it->code) + " is not valid for it" : c.why) +
+                    ": disarmed");
+            it = g_armed.erase(it);
+            continue;
+        }
+        uint64_t def = q64(c.beh + kBehDeferred);
+        if (q32(c.beh + kBehResult) || q8(c.beh + kBehListening) != 1 ||
+            !is(def, typeRecord(f.prog, kDeferredType)) || !q64(def + kDeferredSink)) {
+            ++it;  // active, but not waiting for its result yet
+            continue;
+        }
+        Lines out;
+        passResult(f, node, it->code, out);
+        for (auto& l : out) consolePrint("flow arm: " + l.first);
+        it = g_armed.erase(it);
+        if (g_vmSuspect) return;
+    }
+}
+
+// For the SDK's state exports: the runner the console uses (the one with the most active nodes) and, when CTL is
+// asked for, its controller on a thread that may call it. "" or why not.
+std::string storyFlow(Flow& f, uint64_t* ctl) {
+    f = findFlow();
+    size_t best = 0;
+    for (auto& [obj, st] : f.found) {
+        size_t n = entries(q64(st + kActive)).size();
+        if (!f.runner || n > best) f.runner = obj, f.state = st, best = n;
+    }
+    if (!f.runner) return f.why;
+    if (!ctl) return "";
+    for (uint64_t c : f.objs[kCtls])
+        if (!*ctl && ctlOk(f.prog, c, f.runner)) *ctl = c;
+    if (!*ctl) return "no flow controller (08d17348:T17881) of this runner checks out";
+    if (!libProgram(f.thread, true)) return "the current script thread doesn't run the story program; try again";
+    return g_vmSuspect ? "refused: an earlier script call faulted, the script thread is suspect" : "";
+}
+
+// IsRunning as 1 or 0, -1 when the call failed. No log lines, unlike running(): plugins ask this over and over.
+int isRunning(const Flow& f, uint64_t ctl) {
+    FnRef fn{kIsRunning, 0, f.prog};
+    uint64_t r = 0;
+    return scriptCall(f.thread, &fn, 1, &ctl, &r, 1) ? -1 : static_cast<uint8_t>(r) ? 1 : 0;
+}
+
+// Logs why an export failed when the reason is not the one it gave last ("" = it worked). True when it failed.
+bool exportFailed(std::string& last, const char* fn, const std::string& why) {
+    if (why != last && !why.empty()) vhLog("%s: %s", fn, why.c_str());
+    last = why;
+    return !why.empty();
+}
+
+std::vector<std::pair<std::string, bool>> flowCommand(const std::vector<std::string>& t);
+
+void flowTick() {
+    armTick();
+    // The stats-bus result one frame after B348, as the game's jump does (17ca1d94 f_124BBA 0x124D03..0x124DDF);
+    // "flow pass" runs in the console fiber earlier in the same tick, so the first tick only arms it.
+    for (auto it = g_stats.begin(); it != g_stats.end();) {
+        if (!it->second) {
+            (it++)->second = true;
+            continue;
+        }
+        std::string e = native(kStatsResult, {it->first, 1, 0}),
+                    s = "flow pass: stats bus D247(" + hex(it->first) + ", 1, 0) " + (e.empty() ? "sent" : e);
+        consolePrint(s);
+        vhLog("%s", s.c_str());
+        it = g_stats.erase(it);
+    }
+    if (!g_jump.on) return;
+    PendingJump& j = g_jump;
+    std::string frames = std::to_string(j.polls++);  // the first poll is in the frame the jump started
+    auto say = [](const std::string& s) {
+        consolePrint("flow jump: " + s);
+        vhLog("flow jump: %s", s.c_str());
+    };
+    if (!ctlOk(j.prog, j.ctl, j.runner)) {
+        j.on = false;
+        return say("the controller no longer checks out after " + frames + " frames: stopped watching, nothing touched");
+    }
+    if (q8(j.ctl + kCtlBusy)) {
+        if (j.polls <= j.timeout) {
+            if (j.polls % kReportEvery == 0) say("busy for " + frames + " frames: " + jobState(j.prog, j.applier, j.service));
+            return;
+        }
+        j.on = false;
+        return say("still busy after " + frames + " frames: " + jobState(j.prog, j.applier, j.service) +
+                   "; stopped watching, nothing touched");
+    }
+    j.on = false;
+    uint64_t th = scriptThread(), ctx = q64(j.runner + kRunnerContext);
+    size_t after = is(ctx, typeRecord(j.prog, kStateType)) ? entries(q64(ctx + kActive)).size() : 0;
+    std::string run = th && libProgram(th, true) ? running(th, j.prog, j.ctl) : "unknown (no story script thread)";
+    say("done after " + frames + " frames: IsRunning " + run + ", active nodes " + std::to_string(j.activeBefore) +
+        " -> " + std::to_string(after) + ", runner context " + (ctx != j.ctxBefore ? "changed " : "unchanged ") +
+        hex(j.ctxBefore) + " -> " + hex(ctx));
+    // Ended in its first frame with the flow stopped = refused or failed (jumpcall.md 4); with restart=1, a plan that
+    // failed later (f_703f7d's null-context exit 0x7040E8 skips its restart block). With restart=0 a jump that
+    // finished at once also lands here; StartFlow is then what the game's own launcher does after its skip.
+    if (run == "false" && (j.polls == 1 || j.restart)) {
+        std::string e = call(th, j.prog, kStartFlow, {j.ctl});
+        say(e.empty() ? "the flow was left stopped: StartFlow called, IsRunning " + running(th, j.prog, j.ctl)
+                      : "the flow was left stopped and StartFlow failed: " + e);
+    }
+}
+
+// The story cheat "playercash" (+$250,000), by running its body: program 0xC3607FD5 (file cb466d0841607aec; 729 of
+// the 745 programs import it) f_40ff1(cheat, true). Its only use of the cheat object is the transaction context
+// at VM field +576 (an 08d17348:T28219, implemented by T422 / T14017), so any live cheat menu object (T829, 0x260
+// bytes) will do. larp ran the same body in game on 2026-12-08: $9 -> $20,000, the carried cash's cap.
+// "" when it ran, else why not.
+std::string storyCash() {
+    constexpr uint32_t kCheatProgram = 0xC3607FD5, kCheatType = 829, kCashBody = 0x40FF1;
+    constexpr uint32_t kCheatCtx = 8 + 576, kCtxTypes[] = {422, 14017};
+    if (!storyLayoutKnown()) return "cash does not know this game build's programs";
+    if (std::string off = patternNeed({P_SCRIPT_CALL, P_OLD_SPACE, P_YOUNG_SPACE}); !off.empty())
+        return "cash is " + off;
+    uint64_t thread = scriptThread();
+    if (!thread) return "no script thread here";
+    uint64_t cheat = importOf(q64(thread + 0x20), kCheatProgram), lib = libProgram(thread, true);
+    if (!cheat || !lib)  // calling into the VM on a thread that doesn't import the program faults
+        return "the current script thread doesn't import the cheat program; try again";
+    uint64_t rec = typeRecord(cheat, kCheatType), obj = 0;
+    scanHeaps([&](uint64_t o, uint64_t h) {
+        if (obj || h != rec) return;
+        uint64_t ctx = q64(o + kCheatCtx);
+        for (uint32_t t : kCtxTypes)
+            if (is(ctx, typeRecord(lib, t))) obj = o;
+    });
+    if (!obj) return "no cheat menu object in the script heaps";
+    vhLog("cash: cheat object 0x%llX", static_cast<unsigned long long>(obj));
+    uint64_t ret = 0;
+    return call(thread, cheat, kCashBody, {obj, 1}, &ret, 1);
+}
+
+// ---- Running it ----------------------------------------------------------------------------------------------------
+// A command is asked for on the mods' thread and run by the observer, on the next script that imports the story programs.
+// Only one thread is in here at a time (g_inside): a script function called from here calls natives, whose hook calls the
+// observer again on the same thread.
+
+std::atomic<bool> g_inside{false};
+struct Inside {
+    const bool in = !g_inside.exchange(true, std::memory_order_acquire);
+    ~Inside() { if (in) g_inside.store(false, std::memory_order_release); }
+};
+
+enum AskKind { ASK_LINE, ASK_STATE, ASK_RUN, ASK_STOP, ASK_CASH };
+enum AskState { IDLE, ASKED, RUNNING, DONE };
+struct Ask {
+    std::atomic<int> state{IDLE};
+    AskKind kind = ASK_LINE;
+    std::string line, out;
+    bool ok = false;
+    vhflow::State flow;
+} g_ask;
+std::atomic<uint32_t> g_tickFrame{UINT32_MAX};
+
+std::vector<std::string> words(const std::string& line) {
+    std::vector<std::string> t{"flow"};
+    std::string cur;
+    for (size_t i = 0; i <= line.size(); i++) {
+        if (i < line.size() && line[i] != ' ' && line[i] != '\t') { cur += line[i]; continue; }
+        if (!cur.empty()) t.push_back(cur), cur.clear();
+    }
+    return t;
+}
+
+bool flowState(vhflow::State& s) {
+    static std::string last;
+    s = {};
+    Flow f;
+    uint64_t ctl = 0;
+    std::string why = storyFlow(f, &ctl);
+    const int run = why.empty() ? isRunning(f, ctl) : -1;
+    if (why.empty() && run < 0) why = "IsRunning could not be called";
+    if (exportFailed(last, "flow state", why)) return false;
+    s = {run != 0, q8(f.runner + kRunnerTicking) != 0, q8(ctl + kCtlBusy) != 0, static_cast<int>(activeNodes(f).size())};
+    return true;
+}
+
+bool flowSetRunning(bool run) {
+    static std::string last;
+    // StopFlow clears the runner's ticking byte too (seen in game 2026-12-14), so a start after our own stop would look
+    // like a start under a mission: this says we stopped a ticking flow. Gone once the flow is seen running again.
+    static bool stoppedHere;
+    Flow f;
+    uint64_t ctl = 0;
+    std::string why = storyFlow(f, &ctl);
+    int now = why.empty() ? isRunning(f, ctl) : -1;
+    if (now == 1) stoppedHere = false;  // started again by anyone (a jump, a load): not ours any more
+    const bool ticking = why.empty() && q8(f.runner + kRunnerTicking) != 0;
+    if (why.empty() && now < 0) why = "IsRunning could not be called";
+    else if (why.empty() && now == (run ? 1 : 0)) return exportFailed(last, "flow run", ""), true;
+    else if (why.empty() && (g_jump.on || q8(ctl + kCtlBusy))) why = "a flow jump is running: refused";
+    else if (why.empty() && run && !stoppedHere && !ticking)
+        why = "the runner is paused (a mission is probably in progress): StartFlow refused";
+    if (exportFailed(last, "flow run", why)) return false;
+    const std::string e = call(f.thread, f.prog, run ? kStartFlow : kStopFlow, {ctl});
+    now = e.empty() ? isRunning(f, ctl) : -1;
+    vhLog("flow run: %s %s, IsRunning %d", run ? "StartFlow" : "StopFlow", e.empty() ? "done" : e.c_str(), now);
+    if (e.empty()) stoppedHere = !run && now == 0 && ticking;  // stopped under a mission: its start stays refused
+    return now == (run ? 1 : 0);
+}
+
+void answer() {
+    Ask& a = g_ask;
+    a.out.clear();
+    a.ok = true;
+    switch (a.kind) {
+        case ASK_LINE:
+            for (auto& l : flowCommand(words(a.line))) {
+                a.ok &= l.second;
+                a.out += (a.out.empty() ? "" : "\n") + l.first;
+            }
+            break;
+        case ASK_STATE: a.ok = flowState(a.flow); break;
+        case ASK_RUN: a.ok = flowSetRunning(true); break;
+        case ASK_STOP: a.ok = flowSetRunning(false); break;
+        case ASK_CASH:
+            a.out = storyCash();
+            a.ok = a.out.empty();
+            if (!a.ok) vhLog("cash: %s", a.out.c_str());
+            break;
+    }
+}
+
+bool onStoryThread() {
+    const uint64_t thread = scriptThread();
+    const uint64_t root = thread ? q64(thread + 0x20) : 0;
+    return root && libProgram(thread, true) && importOf(root, kStoryProgram) && importOf(root, kStoryModes);
+}
+
+// Every game script, every frame. True while something waits for the story's script: PengVIn then keeps asking the
+// later scripts of the frame too.
+bool observe(uintptr_t, uintptr_t, uint32_t frame) {
+    const bool asked = g_ask.state.load(std::memory_order_acquire) == ASKED;
+    const bool tick = (g_jump.on || !g_armed.empty() || !g_stats.empty()) && g_tickFrame.load(std::memory_order_relaxed) != frame;
+    if (!asked && !tick) return false;
+    Inside inside;
+    if (!inside.in) return false;
+    if (!onStoryThread()) return true;
+    if (tick && g_tickFrame.exchange(frame) != frame) flowTick();
+    int want = ASKED;
+    if (g_ask.state.compare_exchange_strong(want, RUNNING, std::memory_order_acq_rel)) {
+        answer();
+        g_ask.state.store(DONE, std::memory_order_release);
+    }
+    return false;
+}
+
+constexpr int kAskFrames = 240;  // then no script that imports the story runs (a menu, a load): say so
+
+// Asks and waits, frame by frame, so only a fiber can; elsewhere it runs at once on the current thread, where the checks
+// of each command refuse what that thread cannot do.
+bool ask(AskKind kind, const std::string& line) {
+    Ask& a = g_ask;
+    int want = a.state.load(std::memory_order_acquire);
+    if (want == DONE) a.state.store(IDLE);  // an answer nobody waited for
+    want = IDLE;
+    if (!a.state.compare_exchange_strong(want, RUNNING)) return a.out = "another flow command is being run: try again", a.ok = false;
+    a.kind = kind, a.line = line;
+    {
+        Inside inside;
+        if (!inside.in) return a.state.store(IDLE), a.out = "the flow is in use: try again", a.ok = false;
+        const bool here = onStoryThread();
+        if (here || !g_host->fibers.wait) {
+            answer();
+            return a.state.store(IDLE), a.ok;
+        }
+    }
+    a.state.store(ASKED, std::memory_order_release);
+    for (int i = 0; i < kAskFrames; i++) {
+        if (!g_host->fibers.wait(g_host->fibers.ctx, 0)) break;  // not in a fiber
+        if (a.state.load(std::memory_order_acquire) == DONE) return a.state.store(IDLE), a.ok;
+    }
+    want = ASKED;
+    if (!a.state.compare_exchange_strong(want, RUNNING)) {  // it is being run right now, by another thread
+        while (a.state.load(std::memory_order_acquire) != DONE) g_host->fibers.wait(g_host->fibers.ctx, 0);
+        return a.state.store(IDLE), a.ok;
+    }
+    Inside inside;
+    if (inside.in) answer();
+    else a.out = "the flow is in use: try again", a.ok = false;
+    return a.state.store(IDLE), a.ok;
+}
+
+std::vector<std::pair<std::string, bool>> flowCommand(const std::vector<std::string>& t) {
+    std::vector<std::pair<std::string, bool>> out;
+    std::string sub = t.size() > 1 ? t[1] : "";
+    for (auto& c : sub) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    if (sub == "arm" && t.size() <= 3 && (t.size() == 2 || strcasecmp(t[2].c_str(), "clear") == 0)) {
+        if (t.size() == 3) g_armed.clear();
+        std::string line = g_armed.empty() ? "no node armed" : "armed:";
+        for (auto& a : g_armed) line += " " + hex(a.node) + (a.code ? " (code " + std::to_string(a.code) + ")" : "");
+        return out.push_back({line, true}), out;
+    }
+    Flow f = findFlow();
+    size_t best = 0;
+    std::string all;
+    for (auto& [obj, st] : f.found) {  // the story flow is the big one; side flows hold a handful of nodes
+        size_t n = entries(q64(st + kActive)).size();
+        all += " " + hex(obj) + ":" + std::to_string(n);
+        if (!f.runner || n > best) f.runner = obj, f.state = st, best = n;
+    }
+    out.push_back({"program " + hex(f.prog) + "  runner type rec " + hex(f.rec[0]) + " (hash " + hex(q64(f.rec[0] + 0x10)) +
+                       ")  state rec " + hex(f.rec[1]) + "  provider rec " + hex(f.rec[2]), true});
+    if (!f.runner) return out.push_back({f.why, false}), out;
+    std::vector<Active> act = activeNodes(f);
+    out.push_back({"runner " + hex(f.runner) + "  state " + hex(f.state) + "  active nodes " + std::to_string(act.size()) +
+                       "  (runners:" + all + "; the biggest is used)", true});
+    // Up front, so no step of these is printed as if it ran ("flow ctl" still shows IsRunning as refused).
+    if (g_vmSuspect && (sub == "stop" || sub == "start" || sub == "jump" || sub == "pass" || sub == "post" ||
+                        sub == "arm"))
+        return out.push_back({"refused: an earlier script call faulted, the script thread is suspect", false}), out;
+    if (sub == "active" || sub == "finished") {
+        uint64_t n = 300;
+        if (t.size() > 2) num(t[2], n);
+        std::vector<Active> ids = act;
+        if (sub == "finished") {
+            uint64_t dict = q64(f.state + kFinished);
+            if (!dictionary(dict))
+                return out.push_back({"the finished dictionary " + hex(dict) + " is not a Dictionary", false}), out;
+            ids = entries(dict);
+            out.push_back({"runner " + hex(f.runner) + "  state " + hex(f.state) + "  finished nodes " +
+                               std::to_string(ids.size()), true});
+        }
+        std::string line;
+        for (size_t i = 0; i < ids.size() && i < n; i++) {
+            char b[32];
+            snprintf(b, sizeof(b), "%08X ", ids[i].node);
+            line += b;
+            if (line.size() > 90) out.push_back({line, true}), line.clear();
+        }
+        if (!line.empty()) out.push_back({line, true});
+        if (ids.size() > n)
+            out.push_back({"(listed " + std::to_string(n) + " of " + std::to_string(ids.size()) + ": give a larger N)",
+                           false});
+    } else if (sub == "node") {
+        uint64_t node = 0;
+        if (t.size() < 3 || !num(t[2], node, 16)) return out.push_back({"flow node NODE", false}), out;
+        auto a = std::find_if(act.begin(), act.end(), [&](const Active& x) { return x.node == static_cast<uint32_t>(node); });
+        if (a == act.end()) return out.push_back({"node " + hex(node) + " is not active", false}), out;
+        std::string ty = typeOf(a->value);
+        out.push_back({"node " + hex(node) + "  value " + hex(a->value) + "  type " +
+                           (ty.empty() ? "record " + hex(q64(a->value) & kHeaderMask) + " (not resolvable)" : ty), true});
+        for (uint64_t row = 0; row < 2; row++) {
+            std::string line = row ? "+0x20" : "+0x00";
+            for (uint64_t k = 0; k < 4; k++) line += " " + hex(q64(a->value + row * 32 + k * 8));
+            out.push_back({line, true});
+        }
+    } else if (sub == "ctl" || sub == "stop" || sub == "start" || sub == "jump") {
+        uint64_t ctl = 0;
+        for (uint64_t c : f.objs[kCtls])
+            if (!ctl && ctlOk(f.prog, c, f.runner)) ctl = c;
+        if (!ctl)
+            return out.push_back({"no flow controller (08d17348:T17881) of this runner checks out (" +
+                                      std::to_string(f.objs[kCtls].size()) + " candidates)", false}), out;
+        if (!libProgram(f.thread, true))  // calling into the VM on a thread that doesn't import the program faults
+            return out.push_back({"the current script thread doesn't run the story program; try again", false}), out;
+        uint64_t api = q64(ctl + kCtlApi);
+        std::string line = "controller " + hex(ctl) + "  busy " + std::to_string(q8(ctl + kCtlBusy)) + "  +57 " +
+                           std::to_string(q8(ctl + 57)) + "  +58 " + std::to_string(q8(ctl + 58)) + "  IsRunning " +
+                           running(f.thread, f.prog, ctl) + "  api " + hex(api) + "  api context " +
+                           hex(q64(api + kApiContext)) + "  runner context " + hex(q64(f.runner + kRunnerContext));
+        vhLog("flow: %s", line.c_str());
+        out.push_back({line, true});
+        if (sub == "stop" || sub == "start") {
+            std::string e = call(f.thread, f.prog, sub == "stop" ? kStopFlow : kStartFlow, {ctl});
+            line = (sub == "stop" ? "StopFlow " : "StartFlow ") + (e.empty() ? "done" : e) + ", IsRunning " +
+                   running(f.thread, f.prog, ctl);
+            vhLog("flow: %s", line.c_str());
+            out.push_back({line, e.empty()});
+        } else if (sub == "jump") {
+            uint64_t flags = 30, restart = 1, timeout = 18000, v = 0;
+            bool bad = false;
+            std::vector<uint64_t> ids;
+            auto opt = [](const std::string& s, const char* key, uint64_t& o) {
+                size_t k = strlen(key);
+                return s.size() > k && strncasecmp(s.c_str(), key, k) == 0 && num(s.substr(k), o);
+            };
+            for (size_t i = 2; i < t.size(); i++) {
+                if (opt(t[i], "flags=", flags) || opt(t[i], "restart=", restart) || opt(t[i], "timeout=", timeout)) continue;
+                bad |= !num(t[i], v, 16) || v > 0xFFFFFFFF;
+                ids.push_back(v);
+            }
+            if (bad || ids.empty() || restart > 1 || flags > 0xFFFFFFFF)
+                return out.push_back({"flow jump NODE [NODE...] [flags=30] [restart=0|1] [timeout=18000]   "
+                                      "(triggers real autosaves: back up saves first; jump from free roam)",
+                                      false}),
+                       out;
+            if (g_jump.on) return out.push_back({"a jump is still being watched: wait for its result", false}), out;
+            startJump(f, ctl, ids, flags, restart, timeout, out);
+        }
+    } else if (sub == "guid" || sub == "pass") {
+        uint64_t node = 0, code = 0;
+        if (t.size() < 3 || !num(t[2], node, 16) || node > 0xFFFFFFFF || t.size() > (sub == "pass" ? 4u : 3u) ||
+            (t.size() > 3 && !num(t[3], code)))
+            return out.push_back({sub == "guid" ? "flow guid NODE"
+                                                : "flow pass NODE [CODE]   (CODE 0..4: completed or option1 .. option5)",
+                                  false}), out;
+        if (std::none_of(act.begin(), act.end(), [&](const Active& x) { return x.node == node; }))
+            return out.push_back({"node " + hex(node) + " is not active", false}), out;
+        if (sub == "guid") {
+            Content c = contentOf(f, static_cast<uint32_t>(node));
+            if (!c.beh) return out.push_back({c.why, false}), out;
+            out.push_back({describe(c, static_cast<uint32_t>(node)), true});
+            if (!c.type) out.push_back({c.why, false});
+            return out;
+        }
+        if (g_jump.on) return out.push_back({"a jump is being watched: wait for its result", false}), out;
+        // A stale runner left in the heap (e.g. from before a load) would get the result instead of the live one, and
+        // the handler's content-off and completion writes are global (keyed by GUID / name).
+        if (f.found.size() != 1)
+            return out.push_back({"more than one runner found (" + all.substr(1) + "): refused, nothing done", false}), out;
+        for (uint64_t c : f.objs[kCtls])
+            if (ctlOk(f.prog, c, f.runner) && q8(c + kCtlBusy))
+                return out.push_back({"the flow controller is busy (a jump is running): refused", false}), out;
+        if (!libProgram(f.thread, true))  // calling into the VM on a thread that doesn't import the program faults
+            return out.push_back({"the current script thread doesn't run the story program; try again", false}), out;
+        // A result given to a mission whose script runs is stored but not applied, and the mission goes on under it.
+        if (!q8(f.runner + kRunnerTicking))
+            return out.push_back({"the runner is paused (a mission is probably in progress): refused, nothing done", false}), out;
+        passResult(f, static_cast<uint32_t>(node), code, out);
+    } else if (sub == "arm") {
+        uint64_t code = 0, v = 0;
+        bool bad = false;
+        std::vector<uint32_t> ids;
+        for (size_t i = 2; i < t.size(); i++) {
+            if (t[i].size() > 5 && strncasecmp(t[i].c_str(), "code=", 5) == 0 && num(t[i].substr(5), code)) continue;
+            bad |= !num(t[i], v, 16) || v > 0xFFFFFFFF;
+            ids.push_back(static_cast<uint32_t>(v));
+        }
+        if (bad || ids.empty() || code > 4)
+            return out.push_back({"flow arm NODE [NODE...] [code=0..4]  |  flow arm  |  flow arm clear", false}), out;
+        // The same runner rule as "flow pass": a stale runner would get the results.
+        if (f.found.size() != 1)
+            return out.push_back({"more than one runner found (" + all.substr(1) + "): refused, nothing armed", false}), out;
+        g_armFlow = f;
+        for (uint32_t id : ids) {
+            auto a = std::find_if(g_armed.begin(), g_armed.end(), [&](const Armed& x) { return x.node == id; });
+            if (a != g_armed.end()) a->code = code;
+            else g_armed.push_back({id, code});
+        }
+        std::string line = "armed:";
+        for (auto& a : g_armed) line += " " + hex(a.node);
+        out.push_back({line + "  (each is passed on the first frame it is active and waiting for its result while the "
+                              "runner ticks; arm again after loading a save)", true});
+    } else if (sub == "post") {
+        uint64_t node = 0, port = 0, kind = 0;
+        if (t.size() < 4 || !num(t[2], node, 16) || !num(t[3], port) || (t.size() > 4 && !num(t[4], kind)))
+            return out.push_back({"flow post NODE PORT [KIND]   (port: a joaat output name, e.g. completed 0x362E5B2F)", false}), out;
+        bool found = false;
+        for (auto& a : act) found |= a.node == static_cast<uint32_t>(node);
+        if (!found) return out.push_back({"node " + hex(node) + " is not active: the runner would ignore it", false}), out;
+        // Whether events queued on a stopped runner survive the jump's Initialize is not decoded (jumpruntime.md (e)).
+        if (g_jump.on) return out.push_back({"a jump is being watched: wait for its result", false}), out;
+        if (!libProgram(f.thread, true))  // calling into the VM on a thread that doesn't import the program faults
+            return out.push_back({"the current script thread doesn't run the story program; try again", false}), out;
+        if (!q8(f.runner + kRunnerTicking))  // it would sit in the queue until the mission ends
+            return out.push_back({"the runner is paused (a mission is probably in progress): refused, nothing done", false}), out;
+        FnRef fn{kPostNodeEvent, 0, f.prog};
+        uint64_t args[3] = {f.runner, (node & 0xFFFFFFFF) | (kind << 32), port & 0xFFFFFFFF};
+        DWORD x = scriptCall(f.thread, &fn, 3, args);
+        out.push_back({x == kNoResult ? "PostNodeEvent did not return: the script thread is suspect (reload the game)"
+                       : x        ? "PostNodeEvent faulted " + hex(x)
+                                  : "posted {node " + hex(node) + ", kind " + std::to_string(kind) + ", port " + hex(port) +
+                                 "}: applies on the runner's next tick",
+                       !x});
+        vhLog("flow post node %08llX kind %llu port %08llX -> %s", static_cast<unsigned long long>(node),
+              static_cast<unsigned long long>(kind), static_cast<unsigned long long>(port), x ? "fault" : "ok");
+    }
+    return out;
+}
+
+}  // namespace
+
+namespace vhflow {
+
+// Lists and statuses only read memory, so they need no script of the story once its program is known.
+static bool reads(const std::string& line) {
+    const auto t = words(line);
+    return t.size() < 2 || !strcasecmp(t[1].c_str(), "active") || !strcasecmp(t[1].c_str(), "finished") ||
+           !strcasecmp(t[1].c_str(), "node") || !strcasecmp(t[1].c_str(), "guid");
+}
+
+std::string init(const pengvin_host_api_t* host, LogFn log) {
+    g_host = host;
+    g_log = log;
+    g_vmSuspect = false;
+    g_lib = 0;
+    g_ask.state = IDLE;
+    g_jump = {};
+    g_armed.clear();
+    g_stats.clear();
+    if (host->size < offsetof(pengvin_host_api_t, fibers) + sizeof(host->fibers)) return "this PengVIn is too old (mod ABI 1.2 is needed)";
+    if (!storyLayoutKnown()) return "the story tools know game build 1.0.2.1 only (this is " + std::to_string(host->title_timestamp) + ")";
+    for (int i = 0; i < P_COUNT; i++) {
+        uintptr_t at[2] = {};
+        const PatternDef& p = kPatterns[i];
+        g_matches[i] = static_cast<int>(host->natives_ext.find_pattern_all(host->natives_ext.ctx, host->title_base, host->title_image_size,
+            {reinterpret_cast<const uint8_t*>(p.bytes), strlen(p.bytes)}, at, 2));
+        g_found[i] = 0;
+        if (g_matches[i] != 1) continue;
+        int32_t d = 0;
+        if (p.disp < 0) g_found[i] = at[0];
+        else if (rd(at[0] + p.disp, &d, 4)) g_found[i] = at[0] + p.disp + 4 + d;
+    }
+    // VirtualQueryEx by its name in the title's import table.
+    g_virtualQueryEx = 0;
+    const uint64_t base = host->title_base, pe = base + q32(base + 0x3C);
+    for (uint64_t d = base + q32(pe + 24 + 112 + 8); q32(d + 12) && !g_virtualQueryEx; d += 20) {
+        const uint64_t names = base + (q32(d) ? q32(d) : q32(d + 16)), slots = base + q32(d + 16);
+        for (uint64_t i = 0, n; (n = q64(names + i * 8)) && i < 4096; i++) {
+            char name[16] = {};
+            if (!(n >> 63) && rd(base + (n & 0x7FFFFFFF) + 2, name, 15) && !memcmp(name, "VirtualQueryEx", 15)) g_virtualQueryEx = q64(slots + i * 8);
+        }
+    }
+    const std::string off = patternNeed({P_SCRIPT_CALL, P_NEWOBJ, P_YOUNG_SPACE, P_OLD_SPACE});
+    if (!off.empty()) return "flow is " + off;
+    if (!g_virtualQueryEx) return "the title's VirtualQueryEx was not found";
+    if (!host->memory_ext.register_script_observer(host->memory_ext.ctx, observe, 0)) return "PengVIn gave no script observer";
+    return "";
+}
+
+bool known() { return storyLayoutKnown() && patternNeed({P_SCRIPT_CALL, P_NEWOBJ, P_YOUNG_SPACE, P_OLD_SPACE}).empty() && g_virtualQueryEx; }
+
+bool run(const std::string& line, std::string& out) {
+    if (!known()) return out = "the story tools know game build 1.0.2.1 only", false;
+    if (g_lib && reads(line)) {
+        Inside inside;
+        if (inside.in) {
+            out.clear();
+            bool ok = true;
+            for (auto& l : flowCommand(words(line))) ok &= l.second, out += (out.empty() ? "" : "\n") + l.first;
+            return ok;
+        }
+    }
+    const bool ok = ask(ASK_LINE, line);
+    out = g_ask.out;
+    return ok;
+}
+
+bool state(State& s) {
+    const bool ok = known() && ask(ASK_STATE, "");
+    s = ok ? g_ask.flow : State{};
+    return ok;
+}
+bool setRunning(bool on) { return known() && ask(on ? ASK_RUN : ASK_STOP, ""); }
+bool addCash() { return known() && ask(ASK_CASH, ""); }
+
+int activeNodes(uint32_t* ids, int cap) {
+    std::string out;
+    if (!run("active 50000", out)) return -1;
+    int n = 0;
+    for (size_t at = 0; at < out.size();) {
+        const size_t end = std::min(out.find('\n', at), out.size());
+        if (out.compare(at, 7, "program") && out.compare(at, 6, "runner"))
+            for (size_t i = at; i + 8 <= end; i += 9, n++)
+                if (ids && n < cap) ids[n] = static_cast<uint32_t>(strtoul(out.substr(i, 8).c_str(), nullptr, 16));
+        at = end + 1;
+    }
+    return n;
+}
+
+bool regionAt(uint64_t address, Region& r) {
+    MemoryInfo mi{};
+    if (!g_host || !query(address, &mi)) return false;
+    r = {mi.baseAddress, mi.allocationBase, mi.regionSize, mi.state, mi.protect};
+    return true;
+}
+
+}  // namespace vhflow

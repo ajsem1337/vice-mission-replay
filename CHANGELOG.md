@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.1-pengvin.1
+
+- Native PengVIn mod for Linux, based on version 1.7.1. It needs no ViceHook.
+- Saves and achievements are kept before a replay and put back after it or at the next start.
+- Mission lists are made on Linux with `get_lists.py`.
+- New choice "hidden" for the replay text.
+
 ## 1.7.1
 
 - A new menu in the style of Vice City FPV, in pink and cyan. Lists are on the left. The picture, the recap or the save rules are on the right. The menu design is by DeraFPV, the creator of LeonidaFPV.

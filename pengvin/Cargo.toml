@@ -1,0 +1,36 @@
+[package]
+name = "mission-replay"
+description = "Mission & Moments Replay (bwcon/vice-mission-replay) as a native PengVIn mod"
+version = "1.7.1-pengvin.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pengvin-mod = { path = "sdk/pengvin-mod" }
+
+[build-dependencies]
+cc = "1.11.3"
+
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true
+
+[workspace]
+
+[workspace.package]
+version = "0.2.3"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints]
+workspace = true

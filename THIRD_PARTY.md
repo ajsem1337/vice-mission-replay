@@ -36,3 +36,10 @@
 - vicerpf by Ethan Aldrich (https://github.com/0x000NULL/vicerpf, MIT License) reads the files of the game.
 - `tools/lists/get-lists.ps1` downloads vicerpf 0.3.3 after the player says yes, and compares its checksum. It is not part of this repository or the zip.
 - `tools/lists/missions.txt` has the mission ids of ViceHook's `storylist.h` and those of `more_ids.h`.
+
+## The PengVIn port (`pengvin`)
+
+- `pengvin/sdk/pengvin-mod` is the mod ABI of PengVIn (`pengvin_mod.h` and its Rust crate), copied from https://git.gtahub.st/pengvin-community/pengvin-community-mods, commit 9fc127a. GPL-3.0-or-later.
+- `pengvin/sdk/vicehook-flow` is the story flow of ViceHook, changed to run on PengVIn. Copyright (c) 2026 Ethan Aldrich. MIT License, full text in `pengvin/sdk/vicehook-flow/LICENSE`.
+- The drawing and the input in `pengvin/port/host.cpp` follow the ViceHook port in the same repository (MIT).
+- `pengvin/port/glyphs.h` has letters of Inter 4.1, Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter), SIL Open Font License 1.1. The full text is in `pengvin/licenses/Inter-OFL.txt`.

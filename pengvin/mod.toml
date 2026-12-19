@@ -1,0 +1,8 @@
+name = "Mission & Moments Replay"
+version = "1.7.1-pengvin.1"
+author = "bwcon, PengVIn port by ajsem"
+description = "Plays finished missions again, from the start or from a part of them. Your saves and achievements come back after each replay. F5 or LB + LS opens the menu."
+abi = "1.4"
+library = "libmission_replay.so"
+enabled = false
+network = true
