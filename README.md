@@ -44,4 +44,6 @@ Hide or move the REPLAY MODE text under **Settings → Replay text**.
 
 A fork of [Mission & Moments Replay](https://github.com/bwcon/vice-mission-replay) by Wozman (bwcon), which runs on Windows with ViceHook. This fork adds the native PengVIn port in [`pengvin`](pengvin) and the option to hide the text. Licensed under [GPL-3.0](LICENSE), with credits in [THIRD_PARTY.md](THIRD_PARTY.md).
 
+---
+
 <p align="center"><sub>Built by <a href="https://github.com/ajsem1337">ajsem</a> with AI assistance.</sub></p>
