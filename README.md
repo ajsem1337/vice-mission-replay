@@ -1,8 +1,7 @@
 # Mission & Moments Replay for PengVIn
 
 ![Made with AI](https://raw.githubusercontent.com/ajsem1337/ajsem1337/main/assets/made-with-ai.svg)
-[![CI](https://github.com/ajsem1337/vice-mission-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/ajsem1337/vice-mission-replay/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/ajsem1337/vice-mission-replay/actions/workflows/codeql.yml/badge.svg)](https://github.com/ajsem1337/vice-mission-replay/actions/workflows/codeql.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/ajsem1337/vice-mission-replay/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=F2C9DC&label=CI&labelColor=161B22)](https://github.com/ajsem1337/vice-mission-replay/actions/workflows/ci.yml)
 
 Replay finished GTA VI story missions, from the start or from a chosen part, in [PengVIn](https://git.gtahub.st/joshdude/PengVIn) on Linux.
 
