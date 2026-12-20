@@ -22,7 +22,7 @@ ViceHook is not required.
 
 ## Installation
 
-1. Download `mission-replay-pengvin.zip` from the [latest release](https://github.com/ajsem1337/vice-mission-replay/releases/latest) and unpack it into PengVIn's `mods` directory.
+1. In PengVIn's mod browser, open **Sources**, add `https://github.com/ajsem1337/vice-mission-replay` and install **Mission & Moments Replay**. Or download `mission-replay-pengvin.zip` from the [latest release](https://github.com/ajsem1337/vice-mission-replay/releases/latest) and unpack it into PengVIn's `mods` directory.
 2. Make the mission lists from your own copy of the game. This needs Python 3 and [vicerpf](https://github.com/0x000NULL/vicerpf) 0.3.3:
 
    ```sh

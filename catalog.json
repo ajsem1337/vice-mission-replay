@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "mods": [
+    {
+      "id": "mission-replay",
+      "name": "Mission & Moments Replay",
+      "version": "1.7.1-pengvin.1",
+      "author": "bwcon, PengVIn port by ajsem",
+      "category": "Gameplay",
+      "summary": "Replay finished story missions, from the start or from a chosen part.",
+      "description": "Adds a replay menu with your finished story and side missions, their parts, recaps and favorites. Saves and achievements are kept before a replay and put back after it, also after a crash.",
+      "library": "libmission_replay.so",
+      "path": "pengvin",
+      "cxx": true,
+      "requires": [],
+      "hotkeys": "F5 or LB + left stick click opens the menu",
+      "notes": "Title build 1.0.2.1. Before the first use, make the mission lists from your own copy of the game with tools/get_lists.py (needs Python 3 and vicerpf 0.3.3, see the README). Save by hand in a new slot before a replay, and do not save during it. Asks for network access: new names for mission parts from GitHub, and opening a form in your browser, only when you choose them in the menu.",
+      "upstream": "https://github.com/ajsem1337/vice-mission-replay",
+      "prebuilt": {
+        "repo": "ajsem1337/vice-mission-replay",
+        "tag": "v1.7.1-pengvin.1",
+        "asset": "mission-replay-pengvin.zip",
+        "sha256": "a6144249d10dd25f9134c570e2558e218d93dd1b3ef8960dd7c6b22af289c078",
+        "size": 666767
+      },
+      "assets": [
+        {
+          "repo": "ajsem1337/vice-mission-replay",
+          "tag": "v1.7.1-pengvin.1",
+          "asset": "mission-replay-pengvin.zip",
+          "sha256": "a6144249d10dd25f9134c570e2558e218d93dd1b3ef8960dd7c6b22af289c078",
+          "size": 666767,
+          "extract": [
+            {
+              "from": "mission-replay/stages.txt",
+              "to": "stages.txt"
+            },
+            {
+              "from": "mission-replay/ui",
+              "to": "ui"
+            },
+            {
+              "from": "mission-replay/tools/missions.txt",
+              "to": "tools/missions.txt"
+            },
+            {
+              "from": "mission-replay/tools/player_names.txt",
+              "to": "tools/player_names.txt"
+            },
+            {
+              "from": "mission-replay/licenses",
+              "to": "licenses"
+            },
+            {
+              "from": "mission-replay/LICENSE",
+              "to": "LICENSE"
+            },
+            {
+              "from": "mission-replay/THIRD_PARTY.md",
+              "to": "THIRD_PARTY.md"
+            },
+            {
+              "from": "mission-replay/README.md",
+              "to": "README.md"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
